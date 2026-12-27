@@ -12,7 +12,7 @@ use std::sync::{mpsc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use image::RgbaImage;
+use image::{Rgba, RgbaImage};
 use percent_encoding::percent_decode_str;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{Fd, OwnedObjectPath, OwnedValue, Value};
@@ -86,14 +86,14 @@ fn capture_wait() -> Duration {
     Duration::from_secs(25)
 }
 
-fn run_capture() -> Result<RgbaImage, CaptureFailure> {
+fn run_capture(kind: &CaptureKind) -> Result<RgbaImage, CaptureFailure> {
     #[cfg(test)]
     {
         if let Some(fake) = *TEST_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) {
             return fake().map_err(CaptureFailure::portal);
         }
     }
-    capture_blocking()
+    capture_blocking(kind)
 }
 
 fn lock_pending() -> std::sync::MutexGuard<'static, Option<JoinHandle<()>>> {
@@ -116,11 +116,32 @@ fn previous_capture_running() -> bool {
         .is_some_and(|handle| !handle.is_finished())
 }
 
+#[derive(Clone, Debug)]
+enum CaptureKind {
+    Workspace,
+    Window(String),
+}
+
 /// Take one non-interactive full-desktop screenshot. Runs the D-Bus work on a
 /// worker thread so a stalled portal cannot hang the supervisor forever.
 /// A timed-out worker is kept until it finishes, so a retry cannot start a
 /// second capture beside it. The late result is discarded.
 pub fn take_screenshot() -> Result<RgbaImage, CaptureFailure> {
+    take_capture(CaptureKind::Workspace)
+}
+
+/// Capture one window by its KWin handle, including a window that is covered
+/// by another. This path stays on ScreenShot2 so the window does not have to
+/// be raised first.
+pub fn take_window_screenshot(handle: &str) -> Result<RgbaImage, CaptureFailure> {
+    let handle = handle.trim();
+    if handle.is_empty() {
+        return Err(CaptureFailure::retry("No window was selected."));
+    }
+    take_capture(CaptureKind::Window(handle.to_owned()))
+}
+
+fn take_capture(kind: CaptureKind) -> Result<RgbaImage, CaptureFailure> {
     reap_finished_worker();
     if previous_capture_running() {
         return Err(CaptureFailure::retry(
@@ -131,7 +152,7 @@ pub fn take_screenshot() -> Result<RgbaImage, CaptureFailure> {
     CAPTURE_ABANDONED.store(false, Ordering::SeqCst);
     let (tx, rx) = mpsc::channel();
     let handle = std::thread::spawn(move || {
-        let result = run_capture();
+        let result = run_capture(&kind);
         if CAPTURE_ABANDONED.load(Ordering::SeqCst) {
             return;
         }
@@ -164,25 +185,37 @@ fn timeout_failure() -> CaptureFailure {
     }
 }
 
-fn capture_blocking() -> Result<RgbaImage, CaptureFailure> {
-    // Preferred path on KDE Plasma: KWin's native ScreenShot2 interface, which
-    // can grab the workspace without compositing the mouse cursor. It requires
-    // the desktop entry to declare the restricted interface; when unavailable
-    // (or on other desktops) we fall back to the XDG portal below.
-    if std::env::var_os("RUSTSHOT_FORCE_PORTAL").is_none() {
-        match capture_kwin() {
-            Ok(image) => return Ok(image),
-            Err(kwin_err) => {
-                return match capture_portal() {
-                    Ok(image) => Ok(image),
-                    // ScreenShot2 failed and the portal fallback also failed.
-                    // Keep the ScreenShot2 error, and point the next step at KWin.
-                    Err(_) => Err(CaptureFailure::kwin(kwin_err)),
-                };
+fn capture_blocking(kind: &CaptureKind) -> Result<RgbaImage, CaptureFailure> {
+    match kind {
+        CaptureKind::Window(handle) => {
+            if std::env::var_os("RUSTSHOT_FORCE_PORTAL").is_some() {
+                return Err(CaptureFailure::kwin(
+                    "Window capture needs KWin ScreenShot2.",
+                ));
             }
+            capture_kwin_window(handle).map_err(CaptureFailure::kwin)
+        }
+        CaptureKind::Workspace => {
+            // Preferred path on KDE Plasma: KWin's native ScreenShot2 interface, which
+            // can grab the workspace without compositing the mouse cursor. It requires
+            // the desktop entry to declare the restricted interface; when unavailable
+            // (or on other desktops) we fall back to the XDG portal below.
+            if std::env::var_os("RUSTSHOT_FORCE_PORTAL").is_none() {
+                match capture_kwin() {
+                    Ok(image) => return Ok(image),
+                    Err(kwin_err) => {
+                        return match capture_portal() {
+                            Ok(image) => Ok(image),
+                            // ScreenShot2 failed and the portal fallback also failed.
+                            // Keep the ScreenShot2 error, and point the next step at KWin.
+                            Err(_) => Err(CaptureFailure::kwin(kwin_err)),
+                        };
+                    }
+                }
+            }
+            capture_portal().map_err(CaptureFailure::portal)
         }
     }
-    capture_portal().map_err(CaptureFailure::portal)
 }
 
 fn take_u32(map: &HashMap<String, OwnedValue>, key: &str) -> Result<u32, String> {
@@ -196,6 +229,40 @@ fn take_u32(map: &HashMap<String, OwnedValue>, key: &str) -> Result<u32, String>
 
 /// Capture the whole workspace through KWin and decode the raw pipe image.
 fn capture_kwin() -> Result<RgbaImage, String> {
+    capture_kwin_with(
+        |proxy, options, fd| {
+            proxy
+                .call("CaptureWorkspace", &(options, fd))
+                .map_err(|e| format!("KWin screenshot request failed: {e}"))
+        },
+        false,
+        true,
+    )
+}
+
+/// Capture one window through KWin, including a window that is not in front.
+fn capture_kwin_window(handle: &str) -> Result<RgbaImage, String> {
+    let image = capture_kwin_with(
+        |proxy, options, fd| {
+            proxy
+                .call("CaptureWindow", &(handle, options, fd))
+                .map_err(|e| format!("KWin window screenshot request failed: {e}"))
+        },
+        true,
+        false,
+    )?;
+    Ok(crop_window_padding(image))
+}
+
+fn capture_kwin_with(
+    request: impl FnOnce(
+        &Proxy<'_>,
+        HashMap<&str, Value<'_>>,
+        Fd<'_>,
+    ) -> Result<HashMap<String, OwnedValue>, String>,
+    include_decoration: bool,
+    include_shadow: bool,
+) -> Result<RgbaImage, String> {
     let conn =
         Connection::session().map_err(|e| format!("Could not connect to the session bus: {e}"))?;
     let proxy = Proxy::new(&conn, KWIN_DEST, KWIN_PATH, KWIN_IFACE)
@@ -207,13 +274,12 @@ fn capture_kwin() -> Result<RgbaImage, String> {
 
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("include-cursor", Value::from(false));
-    options.insert("include-decoration", Value::from(false));
+    options.insert("include-decoration", Value::from(include_decoration));
+    options.insert("include-shadow", Value::from(include_shadow));
     options.insert("native-resolution", Value::from(true));
 
     let fd = Fd::from(OwnedFd::from(writer));
-    let meta: HashMap<String, OwnedValue> = proxy
-        .call("CaptureWorkspace", &(options, fd))
-        .map_err(|e| format!("KWin screenshot request failed: {e}"))?;
+    let meta = request(&proxy, options, fd)?;
 
     let kind = meta
         .get("type")
@@ -291,6 +357,81 @@ enum PixelOrder {
     Bgra,
     Rgba,
     Rgb,
+}
+
+/// True when a pixel belongs to the window itself rather than KWin's shadow.
+fn is_window_pixel(pixel: &Rgba<u8>) -> bool {
+    let [r, g, b, a] = pixel.0;
+    if a == 0 {
+        return false;
+    }
+    if a == 255 {
+        return true;
+    }
+    // Shadow pixels are near-black and translucent. Rounded window corners
+    // keep the window colour while they fade out.
+    u16::from(r) + u16::from(g) + u16::from(b) > 24
+}
+
+/// Crop the shadow margin KWin paints around a window capture.
+///
+/// Style padding and borders are added around these pixels later, so the
+/// window image has to be the window itself. Rounded corners stay inside
+/// the crop, including their anti-aliased edge.
+pub fn crop_window_padding(image: RgbaImage) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return image;
+    }
+
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0;
+    let mut max_y = 0;
+    let mut found = false;
+    for (x, y, pixel) in image.enumerate_pixels() {
+        if !is_window_pixel(pixel) {
+            continue;
+        }
+        found = true;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    if !found || (min_x == 0 && min_y == 0 && max_x + 1 == width && max_y + 1 == height) {
+        return image;
+    }
+    image::imageops::crop_imm(
+        &image,
+        min_x,
+        min_y,
+        max_x - min_x + 1,
+        max_y - min_y + 1,
+    )
+    .to_image()
+}
+
+/// Shrink a window capture for the visual picker.
+pub fn window_thumbnail(image: &RgbaImage, max_w: u32, max_h: u32) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 || max_w == 0 || max_h == 0 {
+        return image.clone();
+    }
+    let scale = (max_w as f32 / width as f32)
+        .min(max_h as f32 / height as f32)
+        .min(1.0);
+    let thumb_w = ((width as f32) * scale).round().max(1.0) as u32;
+    let thumb_h = ((height as f32) * scale).round().max(1.0) as u32;
+    if thumb_w == width && thumb_h == height {
+        return image.clone();
+    }
+    image::imageops::resize(
+        image,
+        thumb_w,
+        thumb_h,
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 fn capture_portal() -> Result<RgbaImage, String> {
@@ -632,6 +773,30 @@ mod tests {
                 "late portal file was left in Pictures: {leftovers:?}"
             );
         });
+    }
+
+    #[test]
+    fn window_shadow_padding_is_cropped_to_the_window() {
+        let mut image = RgbaImage::from_pixel(12, 10, Rgba([0, 0, 0, 0]));
+        for y in 2..8 {
+            for x in 3..10 {
+                image.put_pixel(x, y, Rgba([40, 44, 48, 255]));
+            }
+        }
+        // Shadow fringe around the window, and a coloured rounded-corner pixel.
+        image.put_pixel(2, 4, Rgba([0, 0, 0, 40]));
+        image.put_pixel(3, 2, Rgba([40, 44, 48, 140]));
+        let cropped = crop_window_padding(image);
+        assert_eq!(cropped.dimensions(), (7, 6));
+        assert_eq!(cropped.get_pixel(0, 0).0, [40, 44, 48, 140]);
+        assert_eq!(cropped.get_pixel(1, 1).0, [40, 44, 48, 255]);
+    }
+
+    #[test]
+    fn window_thumbnail_keeps_aspect_ratio() {
+        let image = RgbaImage::from_pixel(400, 200, Rgba([10, 20, 30, 255]));
+        let thumb = window_thumbnail(&image, 100, 100);
+        assert_eq!(thumb.dimensions(), (100, 50));
     }
 
     #[test]

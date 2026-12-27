@@ -26,6 +26,7 @@ pub enum Icon {
     Eye,
     Pen,
     BoxMark,
+    Window,
 }
 
 fn pt(rect: Rect, x: f32, y: f32) -> Pos2 {
@@ -317,6 +318,18 @@ pub fn icon(p: &egui::Painter, which: Icon, rect: Rect, color: Color32, width: f
                 Stroke::new(width, color),
                 StrokeKind::Inside,
             );
+        }
+        Icon::Window => {
+            let body = Rect::from_min_max(pt(r, 0.10, 0.16), pt(r, 0.90, 0.84));
+            p.rect_stroke(
+                body,
+                CornerRadius::same((s * 0.10) as u8),
+                Stroke::new(width, color),
+                StrokeKind::Inside,
+            );
+            line(p, r, (0.10, 0.36), (0.90, 0.36), width, color);
+            p.circle_filled(pt(r, 0.24, 0.26), (s * 0.035).max(1.0), color);
+            p.circle_filled(pt(r, 0.36, 0.26), (s * 0.035).max(1.0), color);
         }
     }
 }

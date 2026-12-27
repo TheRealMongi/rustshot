@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=RustShot
-Comment=Local screenshot picker with region reticle and save preview
+Comment=Local screenshot picker with region, window, and save preview
 Exec=rustshot
 Icon=rustshot
 Categories=Graphics;

@@ -1,10 +1,11 @@
 //! RustShot — a local screenshot tool for KDE Plasma / Wayland.
 //!
 //! The binary acts as a small multi-stage app:
-//!   * supervisor (no args): launcher → portal capture → overlay (region) → preview
+//!   * supervisor (no args): launcher → capture → overlay (region) or window picker → preview
 //!   * `--launcher <choice-file>`: mode picker window
 //!   * `--overlay <shot> <result> [--auto-rect x,y,w,h] [--auto-hold-ms N]`
-//!   * `--preview <image> [--source full|region] [--resolution highres|720p|480p] [--auto-save <path>] [--auto-exit-ms N]`
+//!   * `--windows <choice-file> [--auto-window <handle>]`: window picker stage
+//!   * `--preview <image> [--source full|region|window] [--resolution highres|720p|480p] [--auto-save <path>] [--auto-exit-ms N]`
 //!     Review, crop, highlight with circle or box marks, resize, and save.
 //!   * `--error <message> [--hint <hint>]`: error window with retry
 //!   * `--capture [--output <png>]`: test full-desktop capture
@@ -28,6 +29,7 @@ mod resolution;
 mod save;
 mod theme;
 mod widgets;
+mod windows;
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -57,6 +59,7 @@ fn main() {
         None => cmd_supervisor(),
         Some("--launcher") => cmd_launcher(&args[1..]),
         Some("--overlay") => cmd_overlay(&args[1..]),
+        Some("--windows") => cmd_windows(&args[1..]),
         Some("--preview") => cmd_preview(&args[1..]),
         Some("--error") => cmd_error(&args[1..]),
         Some("--capture") => cmd_capture(&args[1..]),
@@ -88,7 +91,9 @@ Internal stages:
       Mode picker stage
   rustshot --overlay <shot> <result> [--auto-rect x,y,w,h] [--auto-hold-ms N]
       Region selection stage
-  rustshot --preview <image> [--source full|region] [--resolution highres|720p|480p] [--auto-save <path>] [--auto-exit-ms N]
+  rustshot --windows <choice-file> [--auto-window <handle>]
+      Window selection stage
+  rustshot --preview <image> [--source full|region|window] [--resolution highres|720p|480p] [--auto-save <path>] [--auto-exit-ms N]
       Preview and save stage
   rustshot --error <message> [--hint <hint>]
       Error window with retry
@@ -178,6 +183,43 @@ fn cmd_overlay(args: &[String]) -> i32 {
         Ok(code) => code,
         Err(e) => {
             eprintln!("rustshot: overlay: {e}");
+            1
+        }
+    }
+}
+
+// ── Stage: window picker ────────────────────────────────────────────────────
+
+fn cmd_windows(args: &[String]) -> i32 {
+    let mut positional: Vec<String> = Vec::new();
+    let mut auto_window = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--auto-window" => {
+                i += 1;
+                auto_window = args.get(i).cloned();
+                if auto_window.as_deref().unwrap_or("").is_empty() {
+                    eprintln!("rustshot: --auto-window expects a window handle");
+                    return 2;
+                }
+            }
+            other => positional.push(other.to_owned()),
+        }
+        i += 1;
+    }
+    let Some(choice_file) = positional.first() else {
+        eprintln!("rustshot: --windows requires a choice file path");
+        return 2;
+    };
+    match windows::run(windows::WindowPickerOptions {
+        choice_file: PathBuf::from(choice_file),
+        auto_window,
+    }) {
+        Ok(Some(_)) => EXIT_OK,
+        Ok(None) => EXIT_OVERLAY_CANCELLED,
+        Err(e) => {
+            eprintln!("rustshot: {e}");
             1
         }
     }
@@ -441,9 +483,10 @@ fn acquire_lock_at(path: &Path) -> LockOutcome {
     }
 }
 
-const RUNNING_WINDOW_TITLES: [&str; 5] = [
+const RUNNING_WINDOW_TITLES: [&str; 6] = [
     "RustShot — Preview",
     "RustShot — Select Region",
+    "RustShot — Select Window",
     "RustShot — Capturing",
     "RustShot — Error",
     "RustShot",
@@ -666,6 +709,7 @@ fn cmd_supervisor() -> i32 {
 
     let base = session_dir_for(std::process::id());
     let choice_file = base.join("choice.txt");
+    let window_file = base.join("window.txt");
     let full_path = base.join("full.png");
     let crop_path = base.join("crop.png");
 
@@ -676,6 +720,7 @@ fn cmd_supervisor() -> i32 {
     loop {
         let _ = ensure_private_session_dir(&base);
         let _ = fs::remove_file(&choice_file);
+        let _ = fs::remove_file(&window_file);
         let _ = fs::remove_file(&crop_path);
         let _ = fs::remove_file(&full_path);
 
@@ -708,10 +753,44 @@ fn cmd_supervisor() -> i32 {
         let mut choice_lines = choice.lines();
         let mode = choice_lines.next().unwrap_or("").trim().to_owned();
         let resolution = resolution::Resolution::parse(choice_lines.next().unwrap_or(""));
-        if mode != "full" && mode != "region" {
+        if mode != "full" && mode != "region" && mode != "window" {
             cleanup();
             return EXIT_OK;
         }
+
+        let window_handle = if mode == "window" {
+            let windows_code =
+                run_child(&exe, &["--windows", window_file.to_string_lossy().as_ref()]);
+            match windows_code {
+                Some(EXIT_OK) => {}
+                Some(EXIT_OVERLAY_CANCELLED) => {
+                    cleanup();
+                    return EXIT_OK;
+                }
+                _ => {
+                    cleanup();
+                    if spawn_error(
+                        &exe,
+                        "Window selection ended unexpectedly. Press \"Try again\" to restart the capture.",
+                        capture::HINT_RETRY,
+                    ) == EXIT_ERROR_RETRY
+                    {
+                        continue;
+                    }
+                    return EXIT_OK;
+                }
+            }
+            restrict_session_file(&window_file);
+            let window_choice = fs::read_to_string(&window_file).unwrap_or_default();
+            let handle = window_choice.lines().next().unwrap_or("").trim().to_owned();
+            if handle.is_empty() {
+                cleanup();
+                return EXIT_OK;
+            }
+            Some(handle)
+        } else {
+            None
+        };
 
         // Let the compositor finish closing the picker before grabbing pixels.
         std::thread::sleep(Duration::from_millis(320));
@@ -721,8 +800,12 @@ fn cmd_supervisor() -> i32 {
         let capture_result = Arc::new(Mutex::new(None));
         let worker_finished = finished.clone();
         let worker_result = capture_result.clone();
+        let worker_handle = window_handle.clone();
         let worker = thread::spawn(move || {
-            let shot = capture::take_screenshot();
+            let shot = match worker_handle {
+                Some(handle) => capture::take_window_screenshot(&handle),
+                None => capture::take_screenshot(),
+            };
             if let Ok(mut slot) = worker_result.lock() {
                 *slot = Some(shot);
             }
@@ -754,7 +837,7 @@ fn cmd_supervisor() -> i32 {
             }
         };
 
-        if mode == "full" {
+        if mode == "full" || mode == "window" {
             // Keep the native-resolution capture on disk. The chosen
             // resolution is only the initial output size in the preview,
             // where it can still be changed before saving or copying.
@@ -771,14 +854,15 @@ fn cmd_supervisor() -> i32 {
                 return EXIT_OK;
             }
             restrict_session_file(&full_path);
-            // 3a) Straight to preview for full-screen captures
+            // 3a) Straight to preview for full-screen and window captures
+            let source = if mode == "window" { "window" } else { "full" };
             let code = run_child(
                 &exe,
                 &[
                     "--preview",
                     full_path.to_string_lossy().as_ref(),
                     "--source",
-                    "full",
+                    source,
                     "--resolution",
                     resolution.as_str(),
                 ],
@@ -991,6 +1075,8 @@ mod tests {
             "--overlay",
             "--auto-rect",
             "--auto-hold-ms",
+            "--windows",
+            "--auto-window",
             "--preview",
             "--source",
             "--resolution",

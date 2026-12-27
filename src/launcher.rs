@@ -16,6 +16,7 @@ use crate::widgets::*;
 pub enum Mode {
     Full,
     Region,
+    Window,
 }
 
 impl Mode {
@@ -23,6 +24,7 @@ impl Mode {
         match self {
             Mode::Full => "full",
             Mode::Region => "region",
+            Mode::Window => "window",
         }
     }
 }
@@ -38,7 +40,7 @@ pub struct LauncherApp {
 pub(crate) fn draw_help_panel(p: &egui::Painter, screen: Rect) {
     p.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(4, 7, 12, 196));
     let panel_w = 536.0_f32.min(screen.width() - 48.0);
-    let panel_h = 448.0_f32.min(screen.height() - 40.0);
+    let panel_h = 560.0_f32.min(screen.height() - 40.0);
     let panel = Rect::from_center_size(screen.center(), Vec2::new(panel_w, panel_h));
     card(p, panel, 16, CARD, BORDER);
 
@@ -92,9 +94,10 @@ pub(crate) fn draw_help_panel(p: &egui::Painter, screen: Rect) {
         left,
         right,
         y,
+        ("3", "Select a window"),
         ("R", "Cycle output size"),
-        ("Esc", "Cancel"),
     );
+    y = help_line(p, left, y, "Esc", "Cancel");
     y += 6.0;
 
     y = help_section(p, left, y, "REGION");
@@ -113,6 +116,23 @@ pub(crate) fn draw_help_panel(p: &egui::Painter, screen: Rect) {
         ("Enter", "Confirm"),
     );
     y = help_line(p, left, y, "Esc", "Cancel, or right-click");
+    y += 6.0;
+
+    y = help_section(p, left, y, "WINDOW");
+    y = help_body(
+        p,
+        left,
+        y,
+        "Click a window thumbnail, even if it is covered.",
+    );
+    y = help_pair(
+        p,
+        left,
+        right,
+        y,
+        ("Enter", "Capture the selected window"),
+        ("Esc", "Cancel"),
+    );
     y += 6.0;
 
     y = help_section(p, left, y, "PREVIEW");
@@ -616,12 +636,16 @@ impl LauncherApp {
 
         // ── Cards ────────────────────────────────────────────────────────────
         let gap = 16.0;
-        let card_w = (width - pad * 2.0 - gap) / 2.0;
+        let card_w = (width - pad * 2.0 - gap * 2.0) / 3.0;
         let card_h = 216.0;
         let card_y = top + 154.0;
         let r_full = Rect::from_min_size(Pos2::new(left, card_y), Vec2::new(card_w, card_h));
         let r_region = Rect::from_min_size(
             Pos2::new(left + card_w + gap, card_y),
+            Vec2::new(card_w, card_h),
+        );
+        let r_window = Rect::from_min_size(
+            Pos2::new(left + (card_w + gap) * 2.0, card_y),
             Vec2::new(card_w, card_h),
         );
 
@@ -651,6 +675,19 @@ impl LauncherApp {
             "2",
             &ctx,
         );
+        self.draw_card(
+            ui,
+            r_window,
+            2,
+            Mode::Window,
+            "Select Window",
+            "Capture one open window, even if another window is covering it.",
+            "One window",
+            Icon::Window,
+            SUCCESS,
+            "3",
+            &ctx,
+        );
 
         // ── Output resolution selector ───────────────────────────────────────
         let res_rect =
@@ -658,9 +695,9 @@ impl LauncherApp {
         self.draw_resolution_row(ui, &p, res_rect, &ctx);
 
         // ── Footer ───────────────────────────────────────────────────────────
-        let foot_line_y = top + 484.0;
+        let foot_line_y = top + 532.0;
         divider(&p, left, right, foot_line_y, alpha(BORDER, 130));
-        let foot_y = top + 512.0;
+        let foot_y = top + 560.0;
 
         // Left: local-only badge
         let lock_rect = Rect::from_center_size(Pos2::new(left + 7.0, foot_y), Vec2::splat(15.0));
@@ -702,7 +739,7 @@ impl LauncherApp {
         );
 
         // Subtle hint above footer
-        let hint = "1 / 2  pick   ·   H  help   ·   steps in README.md   ·   R  resolution";
+        let hint = "1 / 2 / 3  pick   ·   H  help   ·   steps in README.md   ·   R  resolution";
         p.text(
             Pos2::new(left + 1.0, top + 464.0),
             Align2::LEFT_CENTER,
@@ -721,13 +758,14 @@ impl LauncherApp {
         }
 
         // ── Keyboard ─────────────────────────────────────────────────────────
-        let (esc, enter, one, two, left_key, right_key, tab, space, cycle_res, help) =
-            ctx.input(|i| {
+        let (esc, enter, one, two, three, left_key, right_key, tab, space, cycle_res, help) = ctx
+            .input(|i| {
                 (
                     i.key_pressed(Key::Escape),
                     i.key_pressed(Key::Enter),
                     i.key_pressed(Key::Num1),
                     i.key_pressed(Key::Num2),
+                    i.key_pressed(Key::Num3),
                     i.key_pressed(Key::ArrowLeft),
                     i.key_pressed(Key::ArrowRight),
                     i.key_pressed(Key::Tab),
@@ -767,21 +805,34 @@ impl LauncherApp {
             self.choose(Mode::Region, &ctx);
             return;
         }
+        if three {
+            self.choose(Mode::Window, &ctx);
+            return;
+        }
         if left_key {
-            self.focus = Some(0);
+            self.focus = Some(match self.focus {
+                Some(0) | None => 0,
+                Some(n) => n.saturating_sub(1),
+            });
         }
         if right_key {
-            self.focus = Some(1);
+            self.focus = Some(match self.focus {
+                Some(2) => 2,
+                Some(n) => n + 1,
+                None => 0,
+            });
         }
         if tab {
             self.focus = match self.focus {
                 Some(0) => Some(1),
+                Some(1) => Some(2),
                 _ => Some(0),
             };
         }
         if enter || space {
             match self.focus {
                 Some(1) => self.choose(Mode::Region, &ctx),
+                Some(2) => self.choose(Mode::Window, &ctx),
                 Some(0) => self.choose(Mode::Full, &ctx),
                 _ => self.choose(Mode::Full, &ctx),
             }
@@ -811,9 +862,9 @@ pub fn run() -> Result<Option<(Mode, Resolution)>, String> {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustShot")
             .with_app_id("rustshot")
-            .with_inner_size([680.0, 552.0])
-            .with_min_inner_size([680.0, 552.0])
-            .with_max_inner_size([680.0, 552.0])
+            .with_inner_size([980.0, 600.0])
+            .with_min_inner_size([980.0, 600.0])
+            .with_max_inner_size([980.0, 600.0])
             .with_resizable(false)
             .with_maximize_button(false)
             .with_icon(theme::app_icon()),

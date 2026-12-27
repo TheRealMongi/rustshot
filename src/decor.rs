@@ -17,6 +17,9 @@ use crate::filemanager::{self, FileManagerKind};
 pub type Rgb = [u8; 3];
 
 pub const MAX_PAD: u32 = 160;
+/// Padding applied when a solid or gradient background is chosen and the
+/// padding slider is still at zero.
+pub const DEFAULT_PAD: u32 = 60;
 pub const MAX_RADIUS: u32 = 96;
 pub const MAX_BORDER: u32 = 20;
 pub const MAX_SHADOW_SIZE: u32 = 80;
@@ -293,6 +296,15 @@ impl Decor {
     /// If both flags are set, neither frame is applied.
     pub fn fm_on(&self) -> bool {
         self.fm_enabled && !self.browser_enabled
+    }
+
+    /// Add the default background margin when a solid or gradient style is
+    /// chosen and padding is still zero. A padding value the user already set
+    /// is left alone, and a transparent background does not gain a margin.
+    pub fn apply_default_background_padding(&mut self) {
+        if self.pad == 0 && self.bg_mode != BgMode::Transparent {
+            self.pad = DEFAULT_PAD;
+        }
     }
 
     /// True when styling cannot change a single output pixel.
@@ -708,6 +720,31 @@ mod tests {
         assert_eq!(out.dimensions(), (7, 5));
         assert_eq!(out, src);
         assert_eq!(Decor::default().final_size(7, 5), (7, 5));
+    }
+
+    #[test]
+    fn choosing_a_background_adds_default_padding_only_when_unset() {
+        let mut solid = Decor::default();
+        assert_eq!(solid.pad, 0);
+        solid.apply_default_background_padding();
+        assert_eq!(solid.pad, DEFAULT_PAD);
+        solid.pad = 24;
+        solid.apply_default_background_padding();
+        assert_eq!(solid.pad, 24);
+
+        let mut gradient = Decor {
+            bg_mode: BgMode::Gradient,
+            ..Decor::default()
+        };
+        gradient.apply_default_background_padding();
+        assert_eq!(gradient.pad, DEFAULT_PAD);
+
+        let mut transparent = Decor {
+            bg_mode: BgMode::Transparent,
+            ..Decor::default()
+        };
+        transparent.apply_default_background_padding();
+        assert_eq!(transparent.pad, 0);
     }
 
     #[test]

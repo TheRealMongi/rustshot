@@ -23,9 +23,9 @@ use crate::annotate::{
 use crate::browser::{BrowserKind, BrowserPlatform, BROWSER_COLOR_PRESETS};
 use crate::crop::{self, CropAspect, CropHandle, CropRect};
 use crate::decor::{
-    self, BgMode, Decor, Rgb, BORDER_PRESETS, GRADIENT_PRESETS, MAX_BORDER, MAX_HEADER_CHARS,
-    MAX_PAD, MAX_RADIUS, MAX_SHADOW_ANGLE, MAX_SHADOW_DEPTH, MAX_SHADOW_OPACITY, MAX_SHADOW_SIZE,
-    SHADOW_PRESETS, SOLID_PRESETS,
+    self, BgMode, Decor, Rgb, BORDER_PRESETS, DEFAULT_PAD, GRADIENT_PRESETS, MAX_BORDER,
+    MAX_HEADER_CHARS, MAX_PAD, MAX_RADIUS, MAX_SHADOW_ANGLE, MAX_SHADOW_DEPTH, MAX_SHADOW_OPACITY,
+    MAX_SHADOW_SIZE, SHADOW_PRESETS, SOLID_PRESETS,
 };
 use crate::filemanager::{FileManagerKind, FM_COLOR_PRESETS};
 use crate::resolution::Resolution;
@@ -38,6 +38,7 @@ use crate::widgets::*;
 pub enum Source {
     Region,
     Full,
+    Window,
 }
 
 impl Source {
@@ -53,9 +54,11 @@ impl Source {
             Ok(Source::Full)
         } else if s.eq_ignore_ascii_case("region") {
             Ok(Source::Region)
+        } else if s.eq_ignore_ascii_case("window") {
+            Ok(Source::Window)
         } else {
             Err(format!(
-                "unknown source '{s}'. Allowed values: full, region"
+                "unknown source '{s}'. Allowed values: full, region, window"
             ))
         }
     }
@@ -63,24 +66,28 @@ impl Source {
         match self {
             Source::Region => "REGION CAPTURE",
             Source::Full => "FULL SCREEN",
+            Source::Window => "WINDOW CAPTURE",
         }
     }
     fn title(self) -> &'static str {
         match self {
             Source::Region => "Region",
             Source::Full => "Full Screen",
+            Source::Window => "Window",
         }
     }
     fn accent(self) -> Color32 {
         match self {
             Source::Region => CYAN,
             Source::Full => ACCENT,
+            Source::Window => SUCCESS,
         }
     }
     fn icon(self) -> Icon {
         match self {
             Source::Region => Icon::Crop,
             Source::Full => Icon::Monitor,
+            Source::Window => Icon::Window,
         }
     }
 }
@@ -2017,17 +2024,23 @@ impl PreviewApp {
         let mode_end = reset_rect.min.x - 8.0;
         let mode_gap = 3.0;
         let mode_w = ((mode_end - mode_x - mode_gap * 2.0) / 3.0).max(24.0);
+        let solid_tip = if new.pad == 0 {
+            format!("Solid colour background — adds {DEFAULT_PAD} px padding")
+        } else {
+            "Solid colour background".to_owned()
+        };
+        let gradient_tip = if new.pad == 0 {
+            format!("Two-colour gradient background — adds {DEFAULT_PAD} px padding")
+        } else {
+            "Two-colour gradient background".to_owned()
+        };
         let modes = [
-            (BgMode::Solid, "Solid", "Solid colour background"),
-            (
-                BgMode::Gradient,
-                "Gradient",
-                "Two-colour gradient background",
-            ),
+            (BgMode::Solid, "Solid", solid_tip),
+            (BgMode::Gradient, "Gradient", gradient_tip),
             (
                 BgMode::Transparent,
                 "None",
-                "No background colour — padding stays transparent",
+                "No background colour — padding stays transparent".to_owned(),
             ),
         ];
         for (i, (mode, text, tip)) in modes.into_iter().enumerate() {
@@ -2067,6 +2080,7 @@ impl PreviewApp {
             Self::mark_focus(&resp, p, chip, 6);
             if resp.on_hover_text(tip).clicked() {
                 new.bg_mode = mode;
+                new.apply_default_background_padding();
             }
         }
 
@@ -2127,11 +2141,18 @@ impl PreviewApp {
                     let selected = new.solid == preset.color;
                     Self::paint_swatch(p, sr, preset.color, selected, resp.hovered());
                     Self::mark_focus(&resp, p, sr, 5);
-                    if resp
-                        .on_hover_text(format!("{} · {}", preset.name, decor::hex(preset.color)))
-                        .clicked()
-                    {
+                    let tip = if new.pad == 0 {
+                        format!(
+                            "{} · {} — adds {DEFAULT_PAD} px padding",
+                            preset.name,
+                            decor::hex(preset.color)
+                        )
+                    } else {
+                        format!("{} · {}", preset.name, decor::hex(preset.color))
+                    };
+                    if resp.on_hover_text(tip).clicked() {
                         new.solid = preset.color;
+                        new.apply_default_background_padding();
                     }
                 }
                 let custom_rect = Rect::from_min_size(
@@ -2140,14 +2161,26 @@ impl PreviewApp {
                 );
                 let resp =
                     Self::color_picker_slot(ui, custom_rect, "decor_solid_custom", &mut new.solid);
+                let custom_changed = resp.changed();
                 let hovered = resp.hovered();
                 if hovered {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 Self::mark_focus(&resp, p, custom_rect, 5);
-                let _ = resp.on_hover_text(format!("Custom colour · {}", decor::hex(new.solid)));
+                let custom_tip = if new.pad == 0 {
+                    format!(
+                        "Custom colour · {} — adds {DEFAULT_PAD} px padding",
+                        decor::hex(new.solid)
+                    )
+                } else {
+                    format!("Custom colour · {}", decor::hex(new.solid))
+                };
+                let _ = resp.on_hover_text(custom_tip);
                 let active_custom = !SOLID_PRESETS.iter().any(|p| p.color == new.solid);
                 Self::paint_custom_swatch(p, custom_rect, hovered, active_custom);
+                if custom_changed {
+                    new.apply_default_background_padding();
+                }
             }
             BgMode::Gradient => {
                 let chip_w = 32.0;
@@ -2173,22 +2206,31 @@ impl PreviewApp {
                         resp.hovered(),
                     );
                     Self::mark_focus(&resp, p, cr, 5);
-                    if resp
-                        .on_hover_text(format!(
+                    let tip = if new.pad == 0 {
+                        format!(
+                            "{} · {} → {} — adds {DEFAULT_PAD} px padding",
+                            preset.name,
+                            decor::hex(preset.from),
+                            decor::hex(preset.to)
+                        )
+                    } else {
+                        format!(
                             "{} · {} → {}",
                             preset.name,
                             decor::hex(preset.from),
                             decor::hex(preset.to)
-                        ))
-                        .clicked()
-                    {
+                        )
+                    };
+                    if resp.on_hover_text(tip).clicked() {
                         new.grad_from = preset.from;
                         new.grad_to = preset.to;
+                        new.apply_default_background_padding();
                     }
                 }
                 let p1 = Rect::from_min_size(Pos2::new(x0 + 220.0, sw_y), Vec2::splat(21.0));
                 let p2 = Rect::from_min_size(Pos2::new(x0 + 245.0, sw_y), Vec2::splat(21.0));
                 let resp1 = Self::color_picker_slot(ui, p1, "decor_grad_from", &mut new.grad_from);
+                let grad_from_changed = resp1.changed();
                 if resp1.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -2197,6 +2239,7 @@ impl PreviewApp {
                     decor::hex(new.grad_from)
                 ));
                 let resp2 = Self::color_picker_slot(ui, p2, "decor_grad_to", &mut new.grad_to);
+                let grad_to_changed = resp2.changed();
                 if resp2.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -2204,6 +2247,9 @@ impl PreviewApp {
                     "Custom gradient end · {}\nClick to pick a colour",
                     decor::hex(new.grad_to)
                 ));
+                if grad_from_changed || grad_to_changed {
+                    new.apply_default_background_padding();
+                }
                 let custom_selected = !GRADIENT_PRESETS
                     .iter()
                     .any(|g| g.from == new.grad_from && g.to == new.grad_to);
@@ -5661,12 +5707,15 @@ mod tests {
         assert_eq!(Source::parse("region"), Source::Region);
         assert_eq!(Source::parse("anything"), Source::Region);
         assert_eq!(Source::parse(""), Source::Region);
+        assert_eq!(Source::parse("window"), Source::Window);
         assert_eq!(Source::parse_cli("full").unwrap(), Source::Full);
         assert_eq!(Source::parse_cli("region").unwrap(), Source::Region);
-        let err = Source::parse_cli("window").unwrap_err();
-        assert!(err.contains("window"), "unexpected error: {err}");
+        assert_eq!(Source::parse_cli("window").unwrap(), Source::Window);
+        let err = Source::parse_cli("desktop").unwrap_err();
+        assert!(err.contains("desktop"), "unexpected error: {err}");
         assert!(err.contains("full"), "unexpected error: {err}");
         assert!(err.contains("region"), "unexpected error: {err}");
+        assert!(err.contains("window"), "unexpected error: {err}");
     }
 
     #[test]

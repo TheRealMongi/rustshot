@@ -1,6 +1,6 @@
 # RustShot
 
-RustShot is a local screenshot tool for KDE Plasma. Open it from the application menu or press PrintScreen, choose a full-screen or region capture, review the image, then save or copy a PNG. Nothing is uploaded.
+RustShot is a local screenshot tool for KDE Plasma. Open it from the application menu or press PrintScreen, choose a full-screen, region, or window capture, review the image, then save or copy a PNG. Nothing is uploaded.
 
 ## Requirements
 
@@ -8,7 +8,7 @@ RustShot is a local screenshot tool for KDE Plasma. Open it from the application
 - A graphical session on Wayland or X11
 - KDE Plasma with KWin ScreenShot2, or an XDG desktop portal (`xdg-desktop-portal` plus a desktop backend such as `xdg-desktop-portal-kde`)
 
-Capture tries KWin ScreenShot2 first, then the XDG desktop portal. Set `RUSTSHOT_FORCE_PORTAL=1` to use only the portal.
+Capture tries KWin ScreenShot2 first, then the XDG desktop portal. Set `RUSTSHOT_FORCE_PORTAL=1` to use only the portal. Window capture stays on KWin ScreenShot2 so a covered window can be captured without bringing it forward.
 
 ## Build and test
 
@@ -42,16 +42,16 @@ RustShot then appears in the application menu, and PrintScreen starts it. If the
 ## Take a screenshot
 
 1. Open RustShot from the application menu, press PrintScreen, or run `rustshot`.
-2. Choose **Full Screen** (`1`) or **Select Region** (`2`). `R` cycles the output resolution. Esc cancels.
-3. For a region, drag the reticle, or move it with the arrow keys, press Space to set each corner, and press Enter to confirm. Esc or right-click cancels.
-4. The preview opens before anything is saved. Crop controls stay at the top of the preview. Highlight controls stay in the right panel: use **Circle** to mark a detail or **Box** to draw a rectangle. Circle offers **Freehand** for a stroke and **Ellipse** to drag a shape; Shift while dragging locks a perfect circle. A box starts in **Freehand**, so you can drag any width and height. **Square**, or Shift while dragging, locks equal sides. Thickness, colour, and opacity are in the Highlight panel; Freehand, Ellipse or Square, Outline, and Fill appear for the selected highlight tool. After a mark is drawn, click it to change its colour, drag it to another part of the screenshot, or drag a handle to resize it. Thickness can still be changed after a mark is drawn. Ctrl+Z undoes the last mark. Style, Shadow, Browser, and File manager start as summary rows; open a row to change those options. Save, Save As, Copy, and New capture stay at the bottom of the right panel.
+2. Choose **Full Screen** (`1`), **Select Region** (`2`), or **Select Window** (`3`). `R` cycles the output resolution. Esc cancels.
+3. For a region, drag the reticle, or move it with the arrow keys, press Space to set each corner, and press Enter to confirm. Esc or right-click cancels. For a window, click its thumbnail, including a window that another window is covering, or select it with the arrow keys and press Enter. Esc cancels. Window captures keep the window itself, without the compositor shadow, so Style padding and borders wrap the window.
+4. The preview opens before anything is saved. Crop controls stay at the top of the preview. Highlight controls stay in the right panel: use **Circle** to mark a detail or **Box** to draw a rectangle. Circle offers **Freehand** for a stroke and **Ellipse** to drag a shape; Shift while dragging locks a perfect circle. A box starts in **Freehand**, so you can drag any width and height. **Square**, or Shift while dragging, locks equal sides. Thickness, colour, and opacity are in the Highlight panel; Freehand, Ellipse or Square, Outline, and Fill appear for the selected highlight tool. After a mark is drawn, click it to change its colour, drag it to another part of the screenshot, or drag a handle to resize it. Thickness can still be changed after a mark is drawn. Ctrl+Z undoes the last mark. Style, Shadow, Browser, and File manager start as summary rows; open a row to change those options. Choosing a solid or gradient background adds 60 px of padding, and the padding slider can still change that. Save, Save As, Copy, and New capture stay at the bottom of the right panel.
 5. **Save PNG** or Ctrl+S writes the file. **Save As** or Ctrl+Shift+S chooses another path. **Copy** or Ctrl+C copies the image. Ctrl+N starts a new capture.
 
 The default folder is `~/Pictures/Screenshots`. The default filename is `rustshot-YYYY-MM-DD_HH-MM-SS.png`.
 
 ## If capture fails
 
-Nothing is saved. The error window offers **Try again**. Check that KWin ScreenShot2 or the XDG desktop portal is available, then retry.
+Nothing is saved. The error window offers **Try again**. Check that KWin ScreenShot2 or the XDG desktop portal is available, then retry. A window capture needs KWin ScreenShot2.
 
 ## Help in the app
 
