@@ -402,14 +402,7 @@ pub fn crop_window_padding(image: RgbaImage) -> RgbaImage {
     if !found || (min_x == 0 && min_y == 0 && max_x + 1 == width && max_y + 1 == height) {
         return image;
     }
-    image::imageops::crop_imm(
-        &image,
-        min_x,
-        min_y,
-        max_x - min_x + 1,
-        max_y - min_y + 1,
-    )
-    .to_image()
+    image::imageops::crop_imm(&image, min_x, min_y, max_x - min_x + 1, max_y - min_y + 1).to_image()
 }
 
 /// Shrink a window capture for the visual picker.
