@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=RustShot
+Comment=Local screenshot picker with region reticle and save preview
+Exec=rustshot
+Icon=rustshot
+Categories=Graphics;
+StartupNotify=false
+StartupWMClass=rustshot
+X-KDE-GlobalAccel-CommandShortcut=true
+X-KDE-Shortcuts=Print
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
