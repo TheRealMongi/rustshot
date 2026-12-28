@@ -117,9 +117,9 @@ cat > "$contents/Info.plist" <<PLIST
     <string>public.app-category.graphics-design</string>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <!-- Required for screen capture permission to appear in
+    <!-- Required for the app to appear in and request
          System Settings → Privacy & Security → Screen Recording. -->
-    <key>NSScreenCaptureDescription</key>
+    <key>NSScreenCaptureUsageDescription</key>
     <string>RustShot needs screen recording permission to capture screenshots.</string>
 </dict>
 </plist>

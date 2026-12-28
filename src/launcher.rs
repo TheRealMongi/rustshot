@@ -777,7 +777,7 @@ impl LauncherApp {
         p.text(
             Pos2::new(left, rect.max.y - 28.0),
             Align2::LEFT_CENTER,
-            "Saved folder: ~/Pictures/RustShot",
+            "Saved folder: ~/Pictures/Screenshots",
             font_regular(12.0),
             MUTED,
         );

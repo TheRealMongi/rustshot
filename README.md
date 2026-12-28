@@ -55,9 +55,11 @@ After installation, open RustShot from the application menu or run `rustshot` in
 
 #### Prerequisites
 
-RustShot captures the screen using the Core Graphics API. macOS requires the **Screen Recording** permission the first time you run it.
+RustShot captures the screen using the Core Graphics API. macOS requires the **Screen Recording** permission.
 
 > **System Settings → Privacy & Security → Screen Recording → enable RustShot**
+
+The `.app` bundle triggers a permission prompt automatically on the first capture. A bare binary (from the tarball or built from source) does not trigger a prompt — add it manually using the `+` button in that settings pane.
 
 If you dismiss the prompt without granting permission, captures will produce a black image. Open System Settings and enable the permission, then try again.
 
@@ -84,7 +86,7 @@ Then run it:
 rustshot
 ```
 
-The first run will trigger the Screen Recording permission prompt.
+Because this is a bare binary (not a `.app` bundle), macOS will not prompt for Screen Recording permission automatically. You need to grant it manually: open **System Settings → Privacy & Security → Screen Recording**, click the `+` button, and add the binary. If RustShot does not appear in the list after the first run, see [Troubleshooting](#macos-1).
 
 #### Option B — .app bundle
 
@@ -99,6 +101,8 @@ open /Applications/RustShot.app
 ```
 
 macOS Gatekeeper will show a security dialog on the first open because the app is not notarised. Click **Open Anyway** in System Settings → Privacy & Security (or right-click the app in Finder and choose **Open**).
+
+The `.app` bundle includes an `Info.plist` with the required `NSScreenCaptureUsageDescription` key. macOS will show a Screen Recording permission prompt on the first capture attempt.
 
 #### Option C — Build from source
 
@@ -116,7 +120,7 @@ For a Start Menu shortcut and `PATH` entry, see Option B.
 
 #### Option B — Install from source with a Start Menu shortcut
 
-Open **PowerShell** in the repository folder and run:
+Open **PowerShell** and run:
 
 ```powershell
 git clone https://github.com/TheRealMongi/rustshot.git
@@ -230,7 +234,7 @@ The binary is at `target/release/rustshot`. Run it directly:
 ./target/release/rustshot
 ```
 
-The first run triggers the Screen Recording permission prompt. Grant permission in System Settings → Privacy & Security → Screen Recording, then run it again.
+A bare binary built this way will not trigger a Screen Recording prompt. Grant permission manually in **System Settings → Privacy & Security → Screen Recording** (add the binary with the `+` button), then run it again. The `.app` bundle produced by `build-mac.sh` handles the prompt automatically.
 
 To build a distributable tarball and `.app` bundle:
 
@@ -256,7 +260,7 @@ rustup target add x86_64-apple-darwin
 
 ### Windows build
 
-Open a **PowerShell** or **Command Prompt** window:
+Open a **PowerShell** or **Git Bash** window:
 
 ```sh
 git clone https://github.com/TheRealMongi/rustshot.git
@@ -266,7 +270,7 @@ cargo build --release
 
 The binary is at `target\release\rustshot.exe`. Run it directly or use `install.ps1` for a Start Menu shortcut.
 
-To build a shareable standalone executable:
+To build a shareable standalone executable (run from Git Bash or WSL):
 
 ```sh
 ./packaging/build-exe.sh
@@ -313,7 +317,10 @@ Set `RUSTSHOT_FORCE_PORTAL=1` to skip KWin and use only the XDG portal for full-
 
 ### macOS
 
-If the screen is captured as a solid black image, the Screen Recording permission has not been granted. Open **System Settings → Privacy & Security → Screen Recording** and enable RustShot. If the app does not appear in that list, run it at least once to trigger the permission prompt, then check again.
+If the screen is captured as a solid black image, the Screen Recording permission has not been granted. Open **System Settings → Privacy & Security → Screen Recording** and enable RustShot.
+
+- If using the `.app` bundle and RustShot does not appear in the list, run it once to trigger the prompt, then check again.
+- If using the bare binary or a binary built from source, it will not appear in the list automatically. Click the `+` button, navigate to the binary, and add it manually.
 
 ### Windows
 
