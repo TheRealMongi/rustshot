@@ -2317,6 +2317,8 @@ dependencies = [
  "image",
  "percent-encoding",
  "rfd",
+ "windows-sys 0.59.0",
+ "x11rb",
  "zbus",
 ]
 

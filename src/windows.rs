@@ -12,7 +12,9 @@ use egui::{
     Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use image::RgbaImage;
+#[cfg(target_os = "linux")]
 use zbus::blocking::{Connection, Proxy};
+#[cfg(target_os = "linux")]
 use zbus::zvariant::OwnedValue;
 
 use crate::capture;
@@ -20,6 +22,7 @@ use crate::theme;
 use crate::theme::*;
 use crate::widgets::*;
 
+#[cfg(target_os = "linux")]
 const KWIN_DEST: &str = "org.kde.KWin";
 const THUMB_MAX_W: u32 = 320;
 const THUMB_MAX_H: u32 = 200;
@@ -96,11 +99,16 @@ pub fn handle_from_runner_id(id: &str) -> Option<String> {
     }
 }
 
+fn normalize_auto_window(handle: &str) -> String {
+    handle_from_runner_id(handle).unwrap_or_else(|| handle.to_owned())
+}
+
 pub fn is_rustshot_window(title: &str) -> bool {
     let title = title.trim();
     title == "RustShot" || title.starts_with("RustShot —")
 }
 
+#[cfg(target_os = "linux")]
 fn map_string(map: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
     map.get(key)
         .and_then(|value| value.try_clone().ok())
@@ -108,6 +116,7 @@ fn map_string(map: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+#[cfg(target_os = "linux")]
 fn map_bool(map: &HashMap<String, OwnedValue>, key: &str) -> bool {
     map.get(key)
         .and_then(|value| value.try_clone().ok())
@@ -115,12 +124,14 @@ fn map_bool(map: &HashMap<String, OwnedValue>, key: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(target_os = "linux")]
 fn map_i32(map: &HashMap<String, OwnedValue>, key: &str) -> Option<i32> {
     map.get(key)
         .and_then(|value| value.try_clone().ok())
         .and_then(|value| i32::try_from(value).ok())
 }
 
+#[cfg(target_os = "linux")]
 fn map_u32_dim(map: &HashMap<String, OwnedValue>, key: &str) -> u32 {
     let Some(value) = map.get(key).and_then(|value| value.try_clone().ok()) else {
         return 0;
@@ -131,6 +142,7 @@ fn map_u32_dim(map: &HashMap<String, OwnedValue>, key: &str) -> u32 {
     i32::try_from(value).unwrap_or(0).max(0) as u32
 }
 
+#[cfg(target_os = "linux")]
 fn window_info(handle: &str) -> HashMap<String, OwnedValue> {
     let Ok(conn) = Connection::session() else {
         return HashMap::new();
@@ -143,6 +155,7 @@ fn window_info(handle: &str) -> HashMap<String, OwnedValue> {
         .unwrap_or_else(|_| HashMap::new())
 }
 
+#[cfg(target_os = "linux")]
 fn keep_window(info: &HashMap<String, OwnedValue>, title: &str) -> bool {
     if title.trim().is_empty() || is_rustshot_window(title) {
         return false;
@@ -159,6 +172,12 @@ fn keep_window(info: &HashMap<String, OwnedValue>, title: &str) -> bool {
 
 /// List open windows that can be captured without activating them.
 pub fn list_windows() -> Result<Vec<WindowChoice>, String> {
+    capture::list_platform_windows()
+}
+
+/// List windows through KWin. Other desktops fall back to X11 in capture.
+#[cfg(target_os = "linux")]
+pub(crate) fn list_kwin_windows() -> Result<Vec<WindowChoice>, String> {
     let conn =
         Connection::session().map_err(|e| format!("Could not connect to the session bus: {e}"))?;
     let proxy = Proxy::new(&conn, KWIN_DEST, "/WindowsRunner", "org.kde.krunner1")
@@ -694,7 +713,7 @@ pub fn run(opts: WindowPickerOptions) -> Result<Option<WindowChoice>, String> {
 
     let listed = list_windows();
     if let Some(handle) = opts.auto_window.as_deref() {
-        let handle = handle_from_runner_id(handle).unwrap_or_else(|| handle.to_owned());
+        let handle = normalize_auto_window(handle);
         if let Ok(windows) = &listed {
             if let Some(window) = windows.iter().find(|window| window.handle == handle) {
                 write_choice(&opts.choice_file, window)
@@ -775,6 +794,18 @@ pub fn run(opts: WindowPickerOptions) -> Result<Option<WindowChoice>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kwin_listing_still_returns_runner_handles_on_this_desktop() {
+        let Ok(windows) = list_kwin_windows() else {
+            return;
+        };
+        assert!(
+            windows.iter().all(|window| window.handle.starts_with('{')),
+            "KWin handles should stay in the ScreenShot2 form"
+        );
+    }
 
     #[test]
     fn runner_ids_become_kwin_handles() {

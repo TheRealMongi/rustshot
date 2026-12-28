@@ -1,34 +1,62 @@
-//! Screenshot capture through the XDG desktop portal (works on KDE Wayland
-//! without special permissions). The portal writes a temporary PNG into
-//! ~/Pictures; we read it, remove it immediately, and keep only pixels.
+//! Screenshot capture for Linux and Windows.
+//! Linux tries KWin ScreenShot2, then the XDG desktop portal, then X11.
+//! Windows copies the desktop or a chosen window through GDI.
 
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::io::Read;
+#[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
+#[cfg(target_os = "linux")]
 use std::os::unix::net::UnixStream;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use image::{Rgba, RgbaImage};
+#[cfg(any(target_os = "linux", test))]
+use image::Rgba;
+use image::RgbaImage;
+#[cfg(target_os = "linux")]
 use percent_encoding::percent_decode_str;
+#[cfg(target_os = "linux")]
 use zbus::blocking::{Connection, Proxy};
+#[cfg(target_os = "linux")]
 use zbus::zvariant::{Fd, OwnedObjectPath, OwnedValue, Value};
 
+#[cfg(windows)]
+#[path = "capture_win.rs"]
+mod capture_win;
+#[cfg(target_os = "linux")]
+#[path = "capture_x11.rs"]
+mod capture_x11;
+
+#[cfg(target_os = "linux")]
 const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
+#[cfg(target_os = "linux")]
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+#[cfg(target_os = "linux")]
 const KWIN_DEST: &str = "org.kde.KWin";
+#[cfg(target_os = "linux")]
 const KWIN_PATH: &str = "/org/kde/KWin/ScreenShot2";
+#[cfg(target_os = "linux")]
 const KWIN_IFACE: &str = "org.kde.KWin.ScreenShot2";
 
 static PENDING_WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static CAPTURE_ABANDONED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) const HINT_PORTAL: &str = "Check that xdg-desktop-portal is running, then try again.";
+#[cfg(any(target_os = "linux", test))]
 pub(crate) const HINT_KWIN: &str =
     "Check that KWin allows ScreenShot2 for RustShot, then try again.";
+#[cfg(any(windows, test))]
+pub(crate) const HINT_WINDOWS: &str = "Check that RustShot can capture the screen, then try again.";
 pub(crate) const HINT_DISK: &str =
     "Check that the temporary folder can be written, then try again.";
 pub(crate) const HINT_RETRY: &str = "Try the capture again.";
@@ -41,6 +69,7 @@ pub struct CaptureFailure {
 }
 
 impl CaptureFailure {
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn portal(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -48,10 +77,19 @@ impl CaptureFailure {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn kwin(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             hint: HINT_KWIN,
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn windows(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            hint: HINT_WINDOWS,
         }
     }
 
@@ -90,7 +128,7 @@ fn run_capture(kind: &CaptureKind) -> Result<RgbaImage, CaptureFailure> {
     #[cfg(test)]
     {
         if let Some(fake) = *TEST_CAPTURE.lock().unwrap_or_else(|e| e.into_inner()) {
-            return fake().map_err(CaptureFailure::portal);
+            return fake().map_err(CaptureFailure::retry);
         }
     }
     capture_blocking(kind)
@@ -130,9 +168,8 @@ pub fn take_screenshot() -> Result<RgbaImage, CaptureFailure> {
     take_capture(CaptureKind::Workspace)
 }
 
-/// Capture one window by its KWin handle, including a window that is covered
-/// by another. This path stays on ScreenShot2 so the window does not have to
-/// be raised first.
+/// Capture one window by its platform handle. On KDE this stays on ScreenShot2
+/// so a covered window does not have to be raised first.
 pub fn take_window_screenshot(handle: &str) -> Result<RgbaImage, CaptureFailure> {
     let handle = handle.trim();
     if handle.is_empty() {
@@ -177,47 +214,118 @@ fn take_capture(kind: CaptureKind) -> Result<RgbaImage, CaptureFailure> {
 }
 
 fn timeout_failure() -> CaptureFailure {
-    let message = "The screenshot portal did not respond in time.";
+    let message = "The screenshot did not respond in time.";
+    #[cfg(target_os = "linux")]
     if std::env::var_os("RUSTSHOT_FORCE_PORTAL").is_some() {
-        CaptureFailure::portal(message)
-    } else {
-        CaptureFailure::retry(message)
+        return CaptureFailure::portal(message);
     }
+    CaptureFailure::retry(message)
 }
 
 fn capture_blocking(kind: &CaptureKind) -> Result<RgbaImage, CaptureFailure> {
+    #[cfg(windows)]
+    {
+        match kind {
+            CaptureKind::Window(handle) => {
+                capture_win::capture_window(handle).map_err(CaptureFailure::windows)
+            }
+            CaptureKind::Workspace => {
+                capture_win::capture_workspace().map_err(CaptureFailure::windows)
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        capture_blocking_linux(kind)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = kind;
+        Err(CaptureFailure::retry(
+            "Screen capture is not supported on this operating system.",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn capture_blocking_linux(kind: &CaptureKind) -> Result<RgbaImage, CaptureFailure> {
     match kind {
         CaptureKind::Window(handle) => {
+            if capture_x11::is_x11_handle(handle) {
+                return capture_x11::capture_window(handle).map_err(CaptureFailure::retry);
+            }
             if std::env::var_os("RUSTSHOT_FORCE_PORTAL").is_some() {
                 return Err(CaptureFailure::kwin(
                     "Window capture needs KWin ScreenShot2.",
                 ));
             }
-            capture_kwin_window(handle).map_err(CaptureFailure::kwin)
+            match capture_kwin_window(handle) {
+                Ok(image) => Ok(image),
+                Err(kwin_err) => {
+                    capture_x11::capture_window(handle).map_err(|_| CaptureFailure::kwin(kwin_err))
+                }
+            }
         }
         CaptureKind::Workspace => {
             // Preferred path on KDE Plasma: KWin's native ScreenShot2 interface, which
             // can grab the workspace without compositing the mouse cursor. It requires
             // the desktop entry to declare the restricted interface; when unavailable
-            // (or on other desktops) we fall back to the XDG portal below.
+            // (or on other desktops) we fall back to the XDG portal, then X11.
             if std::env::var_os("RUSTSHOT_FORCE_PORTAL").is_none() {
                 match capture_kwin() {
                     Ok(image) => return Ok(image),
                     Err(kwin_err) => {
                         return match capture_portal() {
                             Ok(image) => Ok(image),
-                            // ScreenShot2 failed and the portal fallback also failed.
-                            // Keep the ScreenShot2 error, and point the next step at KWin.
-                            Err(_) => Err(CaptureFailure::kwin(kwin_err)),
+                            Err(_) => match capture_x11::capture_workspace() {
+                                Ok(image) => Ok(image),
+                                // ScreenShot2 failed and the later fallbacks also failed.
+                                // Keep the ScreenShot2 error, and point the next step at KWin.
+                                Err(_) => Err(CaptureFailure::kwin(kwin_err)),
+                            },
                         };
                     }
                 }
             }
-            capture_portal().map_err(CaptureFailure::portal)
+            match capture_portal() {
+                Ok(image) => Ok(image),
+                Err(portal_err) => {
+                    capture_x11::capture_workspace().map_err(|_| CaptureFailure::portal(portal_err))
+                }
+            }
         }
     }
 }
 
+pub(crate) fn list_platform_windows() -> Result<Vec<crate::windows::WindowChoice>, String> {
+    #[cfg(windows)]
+    {
+        capture_win::list_windows()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match crate::windows::list_kwin_windows() {
+            Ok(windows) => Ok(windows),
+            Err(kwin_err) => capture_x11::list_windows().map_err(|_| kwin_err),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Err("Window listing is not supported on this operating system.".to_owned())
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn prepare_windows() {
+    capture_win::prepare();
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_x11_window(titles: &[&str]) -> bool {
+    capture_x11::raise_window(titles)
+}
+
+#[cfg(target_os = "linux")]
 fn take_u32(map: &HashMap<String, OwnedValue>, key: &str) -> Result<u32, String> {
     let value = map
         .get(key)
@@ -228,6 +336,7 @@ fn take_u32(map: &HashMap<String, OwnedValue>, key: &str) -> Result<u32, String>
 }
 
 /// Capture the whole workspace through KWin and decode the raw pipe image.
+#[cfg(target_os = "linux")]
 fn capture_kwin() -> Result<RgbaImage, String> {
     capture_kwin_with(
         |proxy, options, fd| {
@@ -241,6 +350,7 @@ fn capture_kwin() -> Result<RgbaImage, String> {
 }
 
 /// Capture one window through KWin, including a window that is not in front.
+#[cfg(target_os = "linux")]
 fn capture_kwin_window(handle: &str) -> Result<RgbaImage, String> {
     let image = capture_kwin_with(
         |proxy, options, fd| {
@@ -254,6 +364,7 @@ fn capture_kwin_window(handle: &str) -> Result<RgbaImage, String> {
     Ok(crop_window_padding(image))
 }
 
+#[cfg(target_os = "linux")]
 fn capture_kwin_with(
     request: impl FnOnce(
         &Proxy<'_>,
@@ -353,6 +464,7 @@ fn capture_kwin_with(
         .ok_or_else(|| "Could not assemble the captured image.".to_owned())
 }
 
+#[cfg(target_os = "linux")]
 enum PixelOrder {
     Bgra,
     Rgba,
@@ -360,6 +472,7 @@ enum PixelOrder {
 }
 
 /// True when a pixel belongs to the window itself rather than KWin's shadow.
+#[cfg(any(target_os = "linux", test))]
 fn is_window_pixel(pixel: &Rgba<u8>) -> bool {
     let [r, g, b, a] = pixel.0;
     if a == 0 {
@@ -378,6 +491,7 @@ fn is_window_pixel(pixel: &Rgba<u8>) -> bool {
 /// Style padding and borders are added around these pixels later, so the
 /// window image has to be the window itself. Rounded corners stay inside
 /// the crop, including their anti-aliased edge.
+#[cfg(any(target_os = "linux", test))]
 pub fn crop_window_padding(image: RgbaImage) -> RgbaImage {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -427,6 +541,7 @@ pub fn window_thumbnail(image: &RgbaImage, max_w: u32, max_h: u32) -> RgbaImage 
     )
 }
 
+#[cfg(target_os = "linux")]
 fn capture_portal() -> Result<RgbaImage, String> {
     let conn =
         Connection::session().map_err(|e| format!("Could not connect to the session bus: {e}"))?;
@@ -491,6 +606,7 @@ fn capture_portal() -> Result<RgbaImage, String> {
     wait_for_response(signals)
 }
 
+#[cfg(target_os = "linux")]
 fn wait_for_response(
     mut signals: zbus::blocking::proxy::SignalIterator<'_>,
 ) -> Result<RgbaImage, String> {
@@ -504,6 +620,7 @@ fn wait_for_response(
     Err("The portal response stream ended unexpectedly.".to_owned())
 }
 
+#[cfg(target_os = "linux")]
 fn finish_response(code: u32, results: HashMap<String, OwnedValue>) -> Result<RgbaImage, String> {
     match code {
         0 => {}
@@ -525,6 +642,7 @@ fn finish_response(code: u32, results: HashMap<String, OwnedValue>) -> Result<Rg
 
 /// Open a validated portal PNG and delete that same file afterwards.
 /// Used for both a normal capture and a capture that finishes after timeout.
+#[cfg(target_os = "linux")]
 fn load_and_remove_portal_png(path: &Path) -> Result<RgbaImage, String> {
     let image = image::open(path)
         .map_err(|e| format!("Could not read the captured screenshot: {e}"))?
@@ -538,18 +656,21 @@ fn load_and_remove_portal_png(path: &Path) -> Result<RgbaImage, String> {
     Ok(image)
 }
 
+#[cfg(target_os = "linux")]
 fn pictures_dir() -> Result<PathBuf, String> {
     dirs::picture_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
         .ok_or_else(|| "Could not find the Pictures folder.".to_owned())
 }
 
+#[cfg(target_os = "linux")]
 fn uri_to_path(uri: &str) -> Result<PathBuf, String> {
     validated_portal_path(uri, &pictures_dir()?)
 }
 
 /// Accept only a local `file://` screenshot whose real path stays inside
 /// `pictures`. The returned path is the one that should be opened and deleted.
+#[cfg(target_os = "linux")]
 fn validated_portal_path(uri: &str, pictures: &Path) -> Result<PathBuf, String> {
     let raw = uri
         .strip_prefix("file://")
@@ -600,9 +721,14 @@ fn validated_portal_path(uri: &str, pictures: &Path) -> Result<PathBuf, String> 
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+    #[cfg(target_os = "linux")]
     use std::fs;
+    #[cfg(target_os = "linux")]
     use std::os::unix::fs::symlink;
+    #[cfg(target_os = "linux")]
+    use std::path::Path;
 
+    #[cfg(target_os = "linux")]
     fn unique(label: &str) -> String {
         format!(
             "rustshot-portal-{}-{}-{}",
@@ -615,11 +741,13 @@ mod tests {
         )
     }
 
+    #[cfg(target_os = "linux")]
     fn write_png(path: &Path) {
         let img = RgbaImage::from_pixel(1, 1, Rgba([12, 34, 56, 255]));
         img.save(path).expect("write test png");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn rejects_uri_outside_pictures_and_leaves_the_file() {
         let pictures = pictures_dir().expect("pictures dir");
@@ -639,6 +767,7 @@ mod tests {
         let _ = fs::remove_dir_all(&outside_dir);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn rejects_symlink_that_escapes_pictures() {
         let pictures = pictures_dir().expect("pictures dir");
@@ -660,6 +789,7 @@ mod tests {
         let _ = fs::remove_dir_all(&outside_dir);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn accepts_png_under_pictures_and_removes_it() {
         let pictures = pictures_dir().expect("pictures dir");
@@ -705,6 +835,7 @@ mod tests {
         Ok(RgbaImage::from_pixel(1, 1, Rgba([1, 2, 3, 255])))
     }
 
+    #[cfg(target_os = "linux")]
     fn late_portal_capture() -> Result<RgbaImage, String> {
         std::thread::sleep(Duration::from_millis(200));
         let pictures = pictures_dir().expect("pictures dir");
@@ -741,6 +872,7 @@ mod tests {
         });
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn late_portal_file_is_removed_after_timeout() {
         with_fake_capture(40, late_portal_capture, || {
@@ -799,6 +931,10 @@ mod tests {
         assert_eq!(portal.hint, HINT_PORTAL);
         assert_eq!(kwin.hint, HINT_KWIN);
         assert_eq!(CaptureFailure::retry("still finishing").hint, HINT_RETRY);
+        assert_eq!(
+            CaptureFailure::windows("Windows could not copy the screen pixels.").hint,
+            HINT_WINDOWS
+        );
         assert_ne!(portal.hint, HINT_DISK);
         assert_ne!(kwin.hint, HINT_PORTAL);
         assert_ne!(HINT_PORTAL, HINT_DISK);

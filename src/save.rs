@@ -57,7 +57,7 @@ pub(crate) fn pretty_folder(path: &str) -> String {
             return "~".to_owned();
         }
         if let Some(rest) = trimmed.strip_prefix(home.as_ref()) {
-            if let Some(rest) = rest.strip_prefix('/') {
+            if let Some(rest) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\')) {
                 return format!("~/{rest}");
             }
         }
@@ -106,7 +106,10 @@ pub(crate) fn expand_tilde(input: &str) -> PathBuf {
             return home;
         }
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         if let Some(home) = dirs::home_dir() {
             return home.join(rest);
         }

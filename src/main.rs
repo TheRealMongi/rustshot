@@ -1,4 +1,4 @@
-//! RustShot — a local screenshot tool for KDE Plasma / Wayland.
+//! RustShot — a local screenshot tool for Linux and Windows.
 //!
 //! The binary acts as a small multi-stage app:
 //!   * supervisor (no args): launcher → capture → overlay (region) or window picker → preview
@@ -13,6 +13,7 @@
 
 // Painting helpers and the capture test hook keep their current shapes.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod annotate;
 mod browser;
@@ -32,6 +33,7 @@ mod theme;
 mod widgets;
 mod windows;
 
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -42,7 +44,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use zbus::blocking::{Connection, Proxy};
+#[cfg(target_os = "linux")]
 use zbus::zvariant::{OwnedValue, Value};
 
 #[cfg(unix)]
@@ -54,8 +58,14 @@ const EXIT_OVERLAY_CANCELLED: i32 = 21;
 const EXIT_ERROR_RETRY: i32 = 20;
 
 fn main() {
+    #[cfg(windows)]
+    capture::prepare_windows();
     cleanup_stale_session_dirs();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if wants_console(args.first().map(String::as_str)) {
+        attach_parent_console();
+    }
     let code = match args.first().map(String::as_str) {
         None => cmd_supervisor(),
         Some("--launcher") => cmd_launcher(&args[1..]),
@@ -105,6 +115,50 @@ Example:
 
 fn print_help() {
     print!("{HELP}");
+}
+
+#[cfg(windows)]
+fn wants_console(command: Option<&str>) -> bool {
+    matches!(
+        command,
+        Some("--help" | "-h" | "--capture" | "--export-icon")
+    ) || command.is_some_and(|command| command.starts_with('-') && !is_stage_flag(command))
+}
+
+#[cfg(windows)]
+fn is_stage_flag(command: &str) -> bool {
+    matches!(
+        command,
+        "--launcher" | "--overlay" | "--windows" | "--preview" | "--error"
+    )
+}
+
+#[cfg(windows)]
+fn attach_parent_console() {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        let name: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+        let handle = CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_WRITE,
+            ptr::null(),
+            OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        );
+        if handle != INVALID_HANDLE_VALUE {
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, handle);
+            let _ = SetStdHandle(STD_ERROR_HANDLE, handle);
+        }
+    }
 }
 
 // ── Stage: launcher ─────────────────────────────────────────────────────────
@@ -493,6 +547,7 @@ const RUNNING_WINDOW_TITLES: [&str; 6] = [
     "RustShot",
 ];
 
+#[cfg(target_os = "linux")]
 type RunnerMatch = (
     String,
     String,
@@ -502,6 +557,7 @@ type RunnerMatch = (
     HashMap<String, OwnedValue>,
 );
 
+#[cfg(any(target_os = "linux", test))]
 fn preferred_running_match(matches: &[(String, String)]) -> Option<&str> {
     for title in RUNNING_WINDOW_TITLES {
         if let Some((id, _)) = matches.iter().find(|(_, caption)| caption == title) {
@@ -512,6 +568,25 @@ fn preferred_running_match(matches: &[(String, String)]) -> Option<&str> {
 }
 
 fn raise_existing_rustshot_window() -> bool {
+    #[cfg(windows)]
+    {
+        raise_existing_windows_window()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if raise_existing_kwin_window() {
+            return true;
+        }
+        raise_existing_x11_window()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn raise_existing_kwin_window() -> bool {
     let Ok(conn) = Connection::session() else {
         return false;
     };
@@ -536,7 +611,78 @@ fn raise_existing_rustshot_window() -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
+fn raise_existing_x11_window() -> bool {
+    capture::raise_x11_window(&RUNNING_WINDOW_TITLES)
+}
+
+#[cfg(windows)]
+fn raise_existing_windows_window() -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, TRUE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsIconic, SetForegroundWindow,
+        ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+
+    struct Found {
+        hwnd: HWND,
+        rank: usize,
+    }
+
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let found = &mut *(lparam as *mut Option<Found>);
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return TRUE;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let written = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if written <= 0 {
+            return TRUE;
+        }
+        let title = String::from_utf16_lossy(&buf[..written as usize]);
+        let Some(rank) = RUNNING_WINDOW_TITLES
+            .iter()
+            .position(|candidate| *candidate == title)
+        else {
+            return TRUE;
+        };
+        if found.as_ref().is_none_or(|current| rank < current.rank) {
+            *found = Some(Found { hwnd, rank });
+        }
+        TRUE
+    }
+
+    let mut found: Option<Found> = None;
+    unsafe {
+        EnumWindows(Some(visit), &mut found as *mut _ as LPARAM);
+    }
+    let Some(found) = found else {
+        return false;
+    };
+    unsafe {
+        if IsIconic(found.hwnd) != 0 {
+            ShowWindow(found.hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(found.hwnd, SW_SHOW);
+        }
+        SetForegroundWindow(found.hwnd) != 0
+    }
+}
+
 fn notify_already_open() -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+    #[cfg(target_os = "linux")]
+    {
+        notify_already_open_linux()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn notify_already_open_linux() -> bool {
     let Ok(conn) = Connection::session() else {
         return false;
     };
@@ -610,7 +756,25 @@ fn session_dir_for(pid: u32) -> PathBuf {
 }
 
 fn pid_is_running(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return false;
+        }
+        unsafe {
+            CloseHandle(handle);
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
 }
 
 fn cleanup_stale_session_dirs() {
@@ -667,6 +831,10 @@ fn restrict_session_file(path: &Path) {
         if path.is_file() {
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
 }
 
@@ -1103,6 +1271,7 @@ mod tests {
         ))
     }
 
+    #[cfg(unix)]
     #[test]
     fn unwritable_runtime_dir_does_not_acquire_an_unlocked_session() {
         let dir = unique_lock_dir("unwritable");
