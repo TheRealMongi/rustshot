@@ -1,89 +1,326 @@
 # RustShot
 
-RustShot is a local screenshot tool for Linux and Windows. Open it, choose a full-screen, region, or window capture, review the image, then save or copy a PNG. Nothing is uploaded.
+A local screenshot tool for Linux, macOS, and Windows. Open it, choose a full-screen, region, or window capture, review the image, then save or copy a PNG. Nothing is uploaded.
 
-## Requirements
+---
 
-- Rust 1.95 or newer
-- A graphical session
+## Table of contents
 
-On Linux, capture tries KWin ScreenShot2 first, then the XDG desktop portal, then X11. Window listing uses KWin when it is available, and X11 on other desktops. Set `RUSTSHOT_FORCE_PORTAL=1` to use only the portal for a full-screen capture. On KDE Plasma, a window capture stays on ScreenShot2 so a covered window can be captured without bringing it forward.
+- [Get the app](#get-the-app)
+  - [Linux](#linux)
+  - [macOS](#macos)
+  - [Windows](#windows)
+- [Build from source](#build-from-source)
+  - [Prerequisites](#prerequisites)
+  - [Linux build](#linux-build)
+  - [macOS build](#macos-build)
+  - [Windows build](#windows-build)
+- [How to take a screenshot](#how-to-take-a-screenshot)
+- [Troubleshooting capture failures](#troubleshooting-capture-failures)
+- [Help inside the app](#help-inside-the-app)
 
-On Windows, capture copies the desktop or the chosen window through the system graphics APIs.
+---
 
-## Build and test
-
-From the repository root:
-
-```sh
-cargo build --release
-cargo test
-cargo clippy --all-targets -- -W clippy::all
-```
-
-The release binary is `target/release/rustshot` on Linux and `target/release/rustshot.exe` on Windows.
-
-Clippy allows `too_many_arguments` and `type_complexity`. The painting helpers and the capture test hook keep their current argument lists.
-
-## Install
+## Get the app
 
 ### Linux
+
+#### Option A — Debian / Ubuntu package (recommended)
+
+Download the latest `.deb` from the [Releases](../../releases) page, then install it:
+
+```sh
+sudo apt install ./rustshot_0.1.0_amd64.deb
+```
+
+The package installs the binary to `/usr/bin/rustshot`, adds an application-menu entry, and registers a 256 × 256 icon. On KDE Plasma, PrintScreen launches RustShot automatically once the desktop file is in place.
+
+#### Option B — Build and install from source
+
+```sh
+git clone https://github.com/TheRealMongi/rustshot.git
+cd rustshot
+./install.sh
+```
+
+`install.sh` builds a release binary and installs it to `~/.local/bin/rustshot` together with a desktop entry. Make sure `~/.local/bin` is on your `PATH` (it usually is on modern distros).
+
+After installation, open RustShot from the application menu or run `rustshot` in a terminal.
+
+**KDE Plasma shortcut:** if the PrintScreen key does not start RustShot after installing, log out and back in, or reassign the key in System Settings → Keyboard → Shortcuts.
+
+---
+
+### macOS
+
+#### Prerequisites
+
+RustShot captures the screen using the Core Graphics API. macOS requires the **Screen Recording** permission the first time you run it.
+
+> **System Settings → Privacy & Security → Screen Recording → enable RustShot**
+
+If you dismiss the prompt without granting permission, captures will produce a black image. Open System Settings and enable the permission, then try again.
+
+#### Option A — Pre-built binary tarball (recommended)
+
+Download the latest `.tar.gz` for your chip from the [Releases](../../releases) page:
+
+| File | Chip |
+|---|---|
+| `rustshot-*-macos-arm64.tar.gz` | Apple Silicon (M1 / M2 / M3 / M4) |
+| `rustshot-*-macos-x86_64.tar.gz` | Intel Mac |
+
+Extract and move the binary into place:
+
+```sh
+# Replace the filename with the one you downloaded.
+tar xzf rustshot-0.1.0-macos-arm64.tar.gz
+sudo mv rustshot /usr/local/bin/rustshot
+```
+
+Then run it:
+
+```sh
+rustshot
+```
+
+The first run will trigger the Screen Recording permission prompt.
+
+#### Option B — .app bundle
+
+Download the `.app.tar.gz` from the [Releases](../../releases) page, unpack it, and drag `RustShot.app` to your `/Applications` folder:
+
+```sh
+tar xzf RustShot-0.1.0-macos-arm64.app.tar.gz
+# Drag the extracted RustShot.app to /Applications in Finder,
+# or move it from the terminal:
+mv RustShot.app /Applications/
+open /Applications/RustShot.app
+```
+
+macOS Gatekeeper will show a security dialog on the first open because the app is not notarised. Click **Open Anyway** in System Settings → Privacy & Security (or right-click the app in Finder and choose **Open**).
+
+#### Option C — Build from source
+
+See [macOS build](#macos-build) below.
+
+---
+
+### Windows
+
+#### Option A — Pre-built executable (recommended)
+
+Download `rustshot.exe` from the [Releases](../../releases) page and run it directly — no installation required.
+
+For a Start Menu shortcut and `PATH` entry, see Option B.
+
+#### Option B — Install from source with a Start Menu shortcut
+
+Open **PowerShell** in the repository folder and run:
+
+```powershell
+git clone https://github.com/TheRealMongi/rustshot.git
+cd rustshot
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`install.ps1` builds a release binary, copies it to `%LOCALAPPDATA%\Programs\RustShot`, adds a Start Menu shortcut, and adds that folder to the user `PATH`. Open a new terminal after installation to use `rustshot` from the command line.
+
+**Windows Defender / SmartScreen** may show a warning on the first run because the binary is not signed. Click **More info → Run anyway**.
+
+---
+
+## Build from source
+
+### Prerequisites
+
+All platforms need:
+
+| Tool | Minimum version | Install |
+|---|---|---|
+| Rust + Cargo | 1.95 | [rustup.rs](https://rustup.rs) |
+| Git | any | [git-scm.com](https://git-scm.com) |
+
+#### Linux — additional system packages
+
+Install the development libraries for the graphics and input backends:
+
+**Debian / Ubuntu:**
+```sh
+sudo apt-get install -y \
+  pkg-config \
+  libxkbcommon-dev \
+  libwayland-dev \
+  libx11-dev \
+  libxcursor-dev \
+  libxi-dev \
+  libxrandr-dev \
+  libgl1-mesa-dev
+```
+
+**Fedora / RHEL:**
+```sh
+sudo dnf install -y \
+  pkgconf-pkg-config \
+  libxkbcommon-devel \
+  wayland-devel \
+  libX11-devel \
+  libXcursor-devel \
+  libXi-devel \
+  libXrandr-devel \
+  mesa-libGL-devel
+```
+
+**Arch:**
+```sh
+sudo pacman -S --needed \
+  pkgconf libxkbcommon wayland libx11 libxcursor libxi libxrandr mesa
+```
+
+#### macOS — additional tools
+
+The Xcode Command Line Tools are required (they provide `clang`, `ar`, and the macOS SDK):
+
+```sh
+xcode-select --install
+```
+
+No other packages are needed. The `core-graphics` and `core-foundation` crates link against frameworks that ship with the macOS SDK.
+
+#### Windows — additional tools
+
+No extra packages are needed beyond Rust. The `windows-sys` crate links against system DLLs that are present on every supported Windows version (10 and 11).
+
+---
+
+### Linux build
+
+```sh
+git clone https://github.com/TheRealMongi/rustshot.git
+cd rustshot
+cargo build --release
+```
+
+The binary is at `target/release/rustshot`. To install it for the current user:
 
 ```sh
 ./install.sh
 ```
 
-This builds a release binary if needed, installs it to `~/.local/bin/rustshot`, and adds an application-menu entry. Make sure `~/.local/bin` is on your `PATH`.
+To build a distributable Debian package (requires `dpkg-deb` and `fakeroot`):
 
-On KDE Plasma, PrintScreen starts RustShot after the desktop file is installed. If the shortcut does not appear, log out and back in, or start the picker from the menu or with `rustshot`.
+```sh
+./packaging/build-deb.sh
+# Output: dist/rustshot_0.1.0_amd64.deb
+```
+
+---
+
+### macOS build
+
+```sh
+git clone https://github.com/TheRealMongi/rustshot.git
+cd rustshot
+cargo build --release
+```
+
+The binary is at `target/release/rustshot`. Run it directly:
+
+```sh
+./target/release/rustshot
+```
+
+The first run triggers the Screen Recording permission prompt. Grant permission in System Settings → Privacy & Security → Screen Recording, then run it again.
+
+To build a distributable tarball and `.app` bundle:
+
+```sh
+./packaging/build-mac.sh
+# Output: dist/rustshot-0.1.0-macos-arm64.tar.gz
+#         dist/RustShot-0.1.0-macos-arm64.app.tar.gz
+```
+
+The script auto-detects the host chip. To cross-compile for the other architecture, set `RUSTSHOT_TARGET`:
+
+```sh
+RUSTSHOT_TARGET=x86_64-apple-darwin ./packaging/build-mac.sh
+```
+
+You will need that target installed first:
+
+```sh
+rustup target add x86_64-apple-darwin
+```
+
+---
+
+### Windows build
+
+Open a **PowerShell** or **Command Prompt** window:
+
+```sh
+git clone https://github.com/TheRealMongi/rustshot.git
+cd rustshot
+cargo build --release
+```
+
+The binary is at `target\release\rustshot.exe`. Run it directly or use `install.ps1` for a Start Menu shortcut.
+
+To build a shareable standalone executable:
+
+```sh
+./packaging/build-exe.sh
+# Output: dist/rustshot.exe
+#         dist/rustshot-0.1.0-windows-x86_64.exe
+```
+
+The `.exe` can be cross-compiled on Linux if you have the `x86_64-pc-windows-gnullvm` Rust target and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) on `PATH` (or `LLVM_MINGW_BIN` set).
+
+---
+
+## How to take a screenshot
+
+1. Open RustShot from the application menu or Start Menu, or run `rustshot` in a terminal. On KDE Plasma, press **PrintScreen**.
+2. Choose a capture mode:
+   - **Full Screen** (`1`) — captures the entire desktop.
+   - **Select Region** (`2`) — drag the reticle to choose an area, or use the arrow keys; press **Space** to place each corner, **Enter** to confirm, **Esc** or right-click to cancel.
+   - **Select Window** (`3`) — click a window thumbnail (or select with the arrow keys and press **Enter**). The capture includes covered windows without raising them. **Esc** cancels.
+   - `R` cycles the output resolution. Esc cancels the whole picker.
+3. The preview opens before anything is saved. Crop handles are at the top. The right panel contains all editing tools:
+   - **Highlight** — place **Circle** or **Box** marks. Circle offers **Freehand** (stroke) and **Ellipse** (drag a shape; Shift locks a perfect circle). Box starts in Freehand (any rectangle); Shift or **Square** locks equal sides. After drawing, click a mark to change its colour, drag it to move it, or drag a handle to resize it. **Ctrl+Z** undoes the last mark.
+   - **Text** — click **Place** then click anywhere on the image, or click **Add**. Each caption has independent text, size, colour, opacity, weight, typeface (Sans, Mono, Classic), plate colour, and plate opacity. Drag a caption to move it; drag a corner or side handle to resize it. **Delete** removes the selected caption.
+   - **Style**, **Shadow**, **Browser**, and **File manager** — open a row to change background, padding, border, shadow, or add a browser or file-manager chrome. Choosing a solid or gradient background adds 60 px of padding; the padding slider adjusts it afterwards.
+   - Click any slider's numeric label to type an exact value.
+4. **Save PNG** or **Ctrl+S** writes the file. **Save As** or **Ctrl+Shift+S** picks a path. **Copy** or **Ctrl+C** copies the image to the clipboard. **Ctrl+N** starts a new capture. Closing the preview or pressing **Esc** asks for confirmation if the image has not been saved or copied.
+
+The default save location is `Pictures/Screenshots` in your home folder. Each save uses a timestamped filename (`rustshot-YYYY-MM-DD_HH-MM-SS.png`). Saving again in the same preview writes a new file and leaves the earlier one in place.
+
+---
+
+## Troubleshooting capture failures
+
+If a capture fails, the error window offers a **Try again** button.
+
+### Linux
+
+RustShot tries three paths in order:
+
+1. **KWin ScreenShot2** — used on KDE Plasma. Requires the desktop entry to be installed so KWin recognises the restricted interface. If it fails, check that KWin is running and that RustShot's `.desktop` file is in `~/.local/share/applications` or `/usr/share/applications`.
+2. **XDG desktop portal** — used on GNOME, Sway, and other desktops. Requires `xdg-desktop-portal` and a matching backend (`xdg-desktop-portal-gnome`, `xdg-desktop-portal-wlr`, etc.) to be running.
+3. **X11 fallback** — used when neither of the above is available. Requires a running X11 session.
+
+Set `RUSTSHOT_FORCE_PORTAL=1` to skip KWin and use only the XDG portal for full-screen captures.
+
+### macOS
+
+If the screen is captured as a solid black image, the Screen Recording permission has not been granted. Open **System Settings → Privacy & Security → Screen Recording** and enable RustShot. If the app does not appear in that list, run it at least once to trigger the permission prompt, then check again.
 
 ### Windows
 
-In PowerShell, from the repository root:
+If capture fails, verify that no other software (e.g. a DRM overlay or screen-protection tool) is blocking `BitBlt` or `PrintWindow`. Running RustShot as a standard user (not elevated) is the normal case; some capture setups require matching the privilege level of the target window.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
+---
 
-This builds a release binary if needed, installs it to `%LOCALAPPDATA%\Programs\RustShot`, adds a Start Menu shortcut, and puts that folder on the user `PATH`. Open a new terminal if you want to run `rustshot` from the command line.
+## Help inside the app
 
-## Share a package
-
-Build the Debian package and the Windows executable from the repository root:
-
-```sh
-./packaging/build.sh
-```
-
-That writes:
-
-- `dist/rustshot_0.1.0_amd64.deb` for Debian and Ubuntu
-- `dist/rustshot.exe` for 64-bit Windows
-
-`./packaging/build-deb.sh` builds only the `.deb`. `./packaging/build-exe.sh` builds only the `.exe`. On Linux, the `.exe` build needs the `x86_64-pc-windows-gnullvm` Rust target and llvm-mingw.
-
-Install the Debian package with:
-
-```sh
-sudo apt install ./dist/rustshot_0.1.0_amd64.deb
-```
-
-On Windows, send `rustshot.exe`. The recipient can run it directly, or use `install.ps1` after building from source if they want a Start Menu shortcut.
-
-## Take a screenshot
-
-1. Open RustShot from the application menu or Start Menu, or run `rustshot`. On KDE Plasma you can also press PrintScreen.
-2. Choose **Full Screen** (`1`), **Select Region** (`2`), or **Select Window** (`3`). `R` cycles the output resolution. Esc cancels.
-3. For a region, drag the reticle, or move it with the arrow keys, press Space to set each corner, and press Enter to confirm. Esc or right-click cancels. For a window, click its thumbnail, including a window that another window is covering, or select it with the arrow keys and press Enter. Esc cancels. Window captures keep the window itself, without the compositor shadow, so Style padding and borders wrap the window.
-4. The preview opens before anything is saved. Crop controls stay at the top of the preview. Highlight controls stay in the right panel: use **Circle** to mark a detail or **Box** to draw a rectangle. Circle offers **Freehand** for a stroke and **Ellipse** to drag a shape; Shift while dragging locks a perfect circle. A box starts in **Freehand**, so you can drag any width and height. **Square**, or Shift while dragging, locks equal sides. Thickness, colour, and opacity are in the Highlight panel; Freehand, Ellipse or Square, Outline, and Fill appear for the selected highlight tool. After a mark is drawn, click it to change its colour, drag it to another part of the screenshot, or drag a handle to resize it. Thickness can still be changed after a mark is drawn. Ctrl+Z undoes the last mark. **Text** places captions on the screenshot or the padding: open the Text row, click **Place**, then click the styled image, or click **Add**. Each caption keeps its own text, size, colour, opacity, weight, typeface, plate colour, and plate opacity. Sans, Mono, and Classic typefaces are available. Plate opacity can go to zero so the plate is transparent. Drag any caption to move it, or drag a corner or side handle to resize it. Delete removes the selected caption. Text, Style, Shadow, Browser, and File manager start as summary rows; open a row to change those options. Choosing a solid or gradient background adds 60 px of padding, and the padding slider can still change that. Save, Save As, Copy, and New capture stay at the bottom of the right panel.
-5. **Save PNG** or Ctrl+S writes the file. **Save As** or Ctrl+Shift+S chooses another path. **Copy** or Ctrl+C copies the image. Ctrl+N starts a new capture. Closing the preview, pressing Esc, or starting a new capture asks first if the screenshot has not been saved or copied. Click any slider's value to type an exact number instead of dragging.
-
-The default folder is `Pictures/Screenshots` in your home folder. The default filename is `rustshot-YYYY-MM-DD_HH-MM-SS.png`. Saving again in the same preview writes a new file and leaves the earlier screenshot in place.
-
-## If capture fails
-
-Nothing is saved. The error window offers **Try again**. On Linux, check that KWin ScreenShot2, the XDG desktop portal, or an X11 display is available, then retry. On Windows, check that RustShot can capture the screen, then retry.
-
-## Help in the app
-
-Press `H` on the picker or the preview. `H` or Esc closes the help panel.
+Press **H** on the picker or the preview to open the in-app help panel. **H** or **Esc** closes it.
