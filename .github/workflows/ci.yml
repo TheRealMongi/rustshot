@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -79,3 +79,17 @@ jobs:
         with:
           name: rustshot-exe
           path: dist/rustshot.exe
+
+  package-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+      - name: Build macOS binary
+        run: ./packaging/build-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustshot-mac
+          path: dist/rustshot-*-macos-*.tar.gz

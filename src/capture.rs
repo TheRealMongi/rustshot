@@ -35,6 +35,9 @@ mod capture_win;
 #[cfg(target_os = "linux")]
 #[path = "capture_x11.rs"]
 mod capture_x11;
+#[cfg(target_os = "macos")]
+#[path = "capture_mac.rs"]
+mod capture_mac;
 
 #[cfg(target_os = "linux")]
 const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
@@ -57,6 +60,9 @@ pub(crate) const HINT_KWIN: &str =
     "Check that KWin allows ScreenShot2 for RustShot, then try again.";
 #[cfg(any(windows, test))]
 pub(crate) const HINT_WINDOWS: &str = "Check that RustShot can capture the screen, then try again.";
+#[cfg(target_os = "macos")]
+pub(crate) const HINT_MACOS: &str =
+    "Open System Settings → Privacy & Security → Screen Recording and allow RustShot, then try again.";
 pub(crate) const HINT_DISK: &str =
     "Check that the temporary folder can be written, then try again.";
 pub(crate) const HINT_RETRY: &str = "Try the capture again.";
@@ -90,6 +96,14 @@ impl CaptureFailure {
         Self {
             message: message.into(),
             hint: HINT_WINDOWS,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn macos(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            hint: HINT_MACOS,
         }
     }
 
@@ -238,7 +252,18 @@ fn capture_blocking(kind: &CaptureKind) -> Result<RgbaImage, CaptureFailure> {
     {
         capture_blocking_linux(kind)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        match kind {
+            CaptureKind::Window(handle) => {
+                capture_mac::capture_window(handle).map_err(CaptureFailure::macos)
+            }
+            CaptureKind::Workspace => {
+                capture_mac::capture_workspace().map_err(CaptureFailure::macos)
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = kind;
         Err(CaptureFailure::retry(
@@ -309,7 +334,11 @@ pub(crate) fn list_platform_windows() -> Result<Vec<crate::windows::WindowChoice
             Err(kwin_err) => capture_x11::list_windows().map_err(|_| kwin_err),
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        capture_mac::list_windows()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Err("Window listing is not supported on this operating system.".to_owned())
     }

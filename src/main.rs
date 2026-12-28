@@ -782,9 +782,18 @@ fn pid_is_running(pid: u32) -> bool {
         }
         true
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        // POSIX: kill(pid, 0) returns 0 if the process exists, -1 with
+        // errno == ESRCH if it does not.  Works on macOS and any other Unix.
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        unsafe { kill(pid as i32, 0) == 0 }
     }
 }
 
