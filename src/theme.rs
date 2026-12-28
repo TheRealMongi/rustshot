@@ -8,31 +8,52 @@ use egui::{
     Pos2, Rect, Stroke, TextStyle, Vec2,
 };
 
-// ── Core palette ─────────────────────────────────────────────────────────────
-pub const BG0: Color32 = Color32::from_rgb(9, 13, 18); // deepest background
-pub const BG1: Color32 = Color32::from_rgb(13, 18, 25);
-pub const BG2: Color32 = Color32::from_rgb(18, 24, 33);
-pub const BG3: Color32 = Color32::from_rgb(23, 31, 42);
-pub const CARD: Color32 = Color32::from_rgb(17, 23, 32);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(23, 31, 43);
-pub const BORDER: Color32 = Color32::from_rgb(43, 54, 70);
-pub const BORDER_SOFT: Color32 = Color32::from_rgb(31, 40, 53);
+// ── Darkroom Studio palette ──────────────────────────────────────────────────
+pub const BG0: Color32 = Color32::from_rgb(12, 14, 19); // surface-dim
+pub const BG1: Color32 = Color32::from_rgb(17, 19, 24); // surface
+pub const BG2: Color32 = Color32::from_rgb(26, 27, 33); // surface-container-low
+pub const BG3: Color32 = Color32::from_rgb(40, 42, 47); // surface-container-high
+pub const CARD: Color32 = Color32::from_rgb(30, 32, 37); // surface-container
+pub const CARD_HOVER: Color32 = Color32::from_rgb(51, 53, 58);
+pub const BORDER: Color32 = Color32::from_rgb(46, 48, 54);
+pub const BORDER_SOFT: Color32 = Color32::from_rgb(46, 48, 54);
 
-pub const TEXT: Color32 = Color32::from_rgb(234, 240, 247);
-pub const TEXT_SOFT: Color32 = Color32::from_rgb(199, 210, 224);
-pub const MUTED: Color32 = Color32::from_rgb(139, 154, 173);
-pub const FAINT: Color32 = Color32::from_rgb(91, 105, 124);
+pub const TEXT: Color32 = Color32::from_rgb(226, 226, 233);
+pub const TEXT_SOFT: Color32 = Color32::from_rgb(226, 226, 233);
+pub const MUTED: Color32 = Color32::from_rgb(170, 171, 177);
+pub const FAINT: Color32 = Color32::from_rgb(117, 119, 125);
 
-pub const ACCENT: Color32 = Color32::from_rgb(240, 122, 63);
-pub const ACCENT_HOT: Color32 = Color32::from_rgb(255, 142, 86);
-pub const ACCENT_TEXT: Color32 = Color32::from_rgb(30, 14, 6);
-pub const CYAN: Color32 = Color32::from_rgb(92, 200, 245);
-pub const SUCCESS: Color32 = Color32::from_rgb(82, 214, 142);
-pub const SUCCESS_BG: Color32 = Color32::from_rgb(17, 43, 32);
-pub const DANGER: Color32 = Color32::from_rgb(245, 111, 111);
-pub const DANGER_BG: Color32 = Color32::from_rgb(51, 23, 27);
-pub const WARN: Color32 = Color32::from_rgb(246, 190, 92);
-pub const WARN_BG: Color32 = Color32::from_rgb(49, 38, 20);
+pub const ACCENT: Color32 = Color32::from_rgb(255, 181, 158);
+pub const ACCENT_HOT: Color32 = Color32::from_rgb(227, 110, 73);
+pub const ACCENT_TEXT: Color32 = Color32::from_rgb(94, 23, 0);
+pub const CYAN: Color32 = Color32::from_rgb(126, 214, 200);
+pub const SECONDARY_CONTAINER: Color32 = Color32::from_rgb(0, 115, 103);
+pub const ON_SECONDARY_CONTAINER: Color32 = Color32::from_rgb(156, 244, 229);
+pub const SUCCESS: Color32 = Color32::from_rgb(126, 214, 200);
+pub const SUCCESS_BG: Color32 = Color32::from_rgb(0, 55, 49);
+pub const DANGER: Color32 = Color32::from_rgb(255, 180, 171);
+pub const DANGER_BG: Color32 = Color32::from_rgb(147, 0, 10);
+pub const WARN: Color32 = Color32::from_rgb(255, 181, 158);
+pub const WARN_BG: Color32 = Color32::from_rgb(78, 17, 0);
+
+/// Selected and idle chip colours used by segmented controls.
+pub fn choice_colors(selected: bool, hovered: bool) -> (Color32, Color32, Color32) {
+    if selected {
+        (
+            SECONDARY_CONTAINER,
+            SECONDARY_CONTAINER,
+            ON_SECONDARY_CONTAINER,
+        )
+    } else if hovered {
+        (BG3, CYAN, TEXT)
+    } else {
+        (BG3, BORDER_SOFT, MUTED)
+    }
+}
+
+pub fn pill_radius(height: f32) -> u8 {
+    (height * 0.5).round().clamp(8.0, 32.0) as u8
+}
 
 pub fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
@@ -145,8 +166,8 @@ pub fn install(ctx: &Context) {
     visuals.faint_bg_color = BG2;
     visuals.text_edit_bg_color = Some(BG0);
     visuals.window_stroke = Stroke::new(1.0, BORDER);
-    visuals.window_corner_radius = CornerRadius::same(14);
-    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_corner_radius = CornerRadius::same(16);
+    visuals.menu_corner_radius = CornerRadius::same(12);
     visuals.selection.bg_fill = alpha(ACCENT, 110);
     visuals.selection.stroke = Stroke::new(1.0, TEXT);
     visuals.hyperlink_color = CYAN;
@@ -159,7 +180,7 @@ pub fn install(ctx: &Context) {
         &mut w.active,
         &mut w.open,
     ] {
-        v.corner_radius = CornerRadius::same(10);
+        v.corner_radius = CornerRadius::same(12);
         v.bg_fill = BG3;
         v.weak_bg_fill = BG3;
         v.bg_stroke = Stroke::new(1.0, BORDER);
@@ -270,34 +291,14 @@ pub fn radial_glow(
     }
 }
 
-/// Rounded "card" with optional subtle top highlight.
+/// Rounded studio panel with a hairline border and no drop shadow.
 pub fn card(painter: &egui::Painter, rect: Rect, radius: u8, fill: Color32, border: Color32) {
-    // Soft drop shadow, faked with a few translucent expanded rects.
-    for i in (1..=5).rev() {
-        let grow = i as f32 * 1.4;
-        let a = (14 - i * 2) as u8;
-        painter.rect_filled(
-            rect.expand(grow).translate(Vec2::new(0.0, 2.0)),
-            CornerRadius::same(radius.saturating_add(i as u8).min(30)),
-            Color32::from_rgba_unmultiplied(0, 0, 0, a),
-        );
-    }
     painter.rect_filled(rect, CornerRadius::same(radius), fill);
     painter.rect_stroke(
         rect,
         CornerRadius::same(radius),
         Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
-    );
-    // 1px inner highlight along the top edge.
-    let top = Rect::from_min_size(
-        rect.min + Vec2::new(radius as f32, 1.0),
-        Vec2::new((rect.width() - radius as f32 * 2.0).max(0.0), 1.0),
-    );
-    painter.rect_filled(
-        top,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 7),
     );
 }
 
@@ -309,7 +310,7 @@ pub fn divider(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: Color32
     );
 }
 
-/// App icon rendered procedurally to RGBA: dark rounded tile, orange reticle, cyan dot.
+/// App icon rendered procedurally to RGBA: carbon tile, copper crop corners, sage focus.
 pub fn app_icon_rgba(size: usize) -> Vec<u8> {
     let mut rgba = vec![0u8; size * size * 4];
     let s = size as f32;
@@ -325,9 +326,6 @@ pub fn app_icon_rgba(size: usize) -> Vec<u8> {
         if x < x0 || x > x1 || y < y0 || y > y1 {
             return false;
         }
-        let qx = (x - (x0 + r)).max(0.0).min((x1 - r) - x);
-        let _ = qx;
-        // corner tests
         let corners = [
             (x0 + r, y0 + r, x < x0 + r && y < y0 + r),
             (x1 - r, y0 + r, x > x1 - r && y < y0 + r),
@@ -346,6 +344,12 @@ pub fn app_icon_rgba(size: usize) -> Vec<u8> {
         true
     };
 
+    let stroke = (s * 0.055).max(2.0);
+    let inset = s * 0.22;
+    let arm = s * 0.16;
+    let ring_r = s * 0.14;
+    let ring_w = s * 0.045;
+
     for py in 0..size {
         for px in 0..size {
             let x = px as f32 + 0.5;
@@ -353,63 +357,43 @@ pub fn app_icon_rgba(size: usize) -> Vec<u8> {
             let idx = (py * size + px) * 4;
 
             if !inside_round_rect(x, y, 0.0, radius) {
-                continue; // transparent outside the tile
+                continue;
             }
 
-            // Background gradient from deep navy to charcoal.
-            let t = y / s;
-            let bg = [
-                (18.0 + (10.0 - 18.0) * t) as u8,
-                (27.0 + (15.0 - 27.0) * t) as u8,
-                (38.0 + (23.0 - 38.0) * t) as u8,
-            ];
-
-            let mut col = bg;
+            let mut col = [40u8, 42, 47];
             let dx = x - cx;
             let dy = y - cy;
-
-            // Subtle warm glow behind reticle.
-            let glow = ((dx * dx + dy * dy).sqrt() / (s * 0.5)).clamp(0.0, 1.0);
-            let warm = (1.0 - glow).powf(2.0) * 0.20;
-            col[0] = (col[0] as f32 + (240.0 - col[0] as f32) * warm) as u8;
-            col[1] = (col[1] as f32 + (122.0 - col[1] as f32) * warm) as u8;
-            col[2] = (col[2] as f32 + (63.0 - col[2] as f32) * warm) as u8;
-
             let dist = (dx * dx + dy * dy).sqrt();
-            let ring_r = s * 0.25;
-            let ring_w = s * 0.055;
-            let in_ring = (dist - ring_r).abs() <= ring_w / 2.0;
 
-            // Four reticle ticks outside the ring.
-            let tick_reach = s * 0.435;
-            let tick_len = s * 0.12;
-            let tick_w = s * 0.045;
-            let h_tick = (dx.abs() >= ring_r + s * 0.035 && dx.abs() <= tick_reach)
-                && (dx.abs() <= tick_reach - tick_len || dx.abs() >= ring_r + s * 0.035)
-                && dy.abs() <= tick_w / 2.0
-                && dx.abs() >= ring_r + s * 0.035;
-            // simpler explicit arms:
-            let arm_x = (dy.abs() <= tick_w / 2.0)
-                && ((dx >= ring_r + s * 0.045 && dx <= tick_reach)
-                    || (dx <= -(ring_r + s * 0.045) && dx >= -tick_reach));
-            let arm_y = (dx.abs() <= tick_w / 2.0)
-                && ((dy >= ring_r + s * 0.045 && dy <= tick_reach)
-                    || (dy <= -(ring_r + s * 0.045) && dy >= -tick_reach));
-            let _ = h_tick;
+            let near_left = (x - inset).abs() <= stroke * 0.5 && y >= inset && y <= inset + arm;
+            let near_left_h = (y - inset).abs() <= stroke * 0.5 && x >= inset && x <= inset + arm;
+            let near_right =
+                (x - (s - inset)).abs() <= stroke * 0.5 && y >= inset && y <= inset + arm;
+            let near_right_h =
+                (y - inset).abs() <= stroke * 0.5 && x <= s - inset && x >= s - inset - arm;
+            let near_bl =
+                (x - inset).abs() <= stroke * 0.5 && y <= s - inset && y >= s - inset - arm;
+            let near_bl_h =
+                (y - (s - inset)).abs() <= stroke * 0.5 && x >= inset && x <= inset + arm;
+            let near_br =
+                (x - (s - inset)).abs() <= stroke * 0.5 && y <= s - inset && y >= s - inset - arm;
+            let near_br_h =
+                (y - (s - inset)).abs() <= stroke * 0.5 && x <= s - inset && x >= s - inset - arm;
 
-            if in_ring || arm_x || arm_y {
-                col = [240, 122, 63];
-                // Top highlight on ring for depth.
-                if dy < -ring_r * 0.5 {
-                    col = [255, 145, 90];
-                }
+            if near_left
+                || near_left_h
+                || near_right
+                || near_right_h
+                || near_bl
+                || near_bl_h
+                || near_br
+                || near_br_h
+            {
+                col = [255, 181, 158];
             }
 
-            // Cyan center focus dot with dark gap ring.
-            if dist <= s * 0.085 {
-                col = [92, 200, 245];
-            } else if dist <= s * 0.115 {
-                col = [12, 17, 24];
+            if (dist - ring_r).abs() <= ring_w * 0.5 {
+                col = [126, 214, 200];
             }
 
             rgba[idx] = col[0];

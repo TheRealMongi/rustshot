@@ -1,7 +1,8 @@
 //! Preview & Save window: review the captured image, crop it with the mouse
 //! (freehand, aspect-ratio locks, or dragging inside to move which pixels are
 //! kept), highlight details with a circle stroke or a box that can be
-//! recoloured, moved, and resized after it is drawn,
+//! recoloured, moved, and resized after it is drawn, add individually styled
+//! text anywhere on the screenshot or padding, then move or resize those captions,
 //! resize the output, pick a filename/folder, then save / save-as /
 //! copy / start a new capture.
 
@@ -28,6 +29,13 @@ use crate::decor::{
     MAX_SHADOW_SIZE, SHADOW_PRESETS, SOLID_PRESETS,
 };
 use crate::filemanager::{FileManagerKind, FM_COLOR_PRESETS};
+use crate::label::{
+    self, LabelFont, LabelStyle, LabelWeight, TextLabel, COLOR_PRESETS as LABEL_COLORS,
+    MAX_OPACITY as LABEL_MAX_OPACITY, MAX_PLATE_OPACITY as LABEL_MAX_PLATE_OPACITY,
+    MAX_SIZE as LABEL_MAX_SIZE, MIN_BOX as LABEL_MIN_BOX, MIN_OPACITY as LABEL_MIN_OPACITY,
+    MIN_PLATE_OPACITY as LABEL_MIN_PLATE_OPACITY, MIN_SIZE as LABEL_MIN_SIZE,
+    PLATE_COLOR_PRESETS as PLATE_COLORS,
+};
 use crate::resolution::Resolution;
 use crate::save;
 use crate::theme;
@@ -64,9 +72,9 @@ impl Source {
     }
     fn label(self) -> &'static str {
         match self {
-            Source::Region => "REGION CAPTURE",
-            Source::Full => "FULL SCREEN",
-            Source::Window => "WINDOW CAPTURE",
+            Source::Region => "Region capture",
+            Source::Full => "Full screen",
+            Source::Window => "Window capture",
         }
     }
     fn title(self) -> &'static str {
@@ -153,6 +161,7 @@ enum CanvasTool {
     Crop,
     Circle,
     Box,
+    Text,
 }
 
 impl CanvasTool {
@@ -161,11 +170,16 @@ impl CanvasTool {
             CanvasTool::Crop => "Crop",
             CanvasTool::Circle => "Circle",
             CanvasTool::Box => "Box",
+            CanvasTool::Text => "Text",
         }
     }
 
     fn is_highlight(self) -> bool {
-        !matches!(self, CanvasTool::Crop)
+        matches!(self, CanvasTool::Circle | CanvasTool::Box)
+    }
+
+    fn is_text(self) -> bool {
+        matches!(self, CanvasTool::Text)
     }
 }
 
@@ -179,6 +193,7 @@ const FM_PANEL_H: f32 = 182.0;
 const FM_OFF_H: f32 = 42.0;
 const HIGHLIGHT_BOX_H: f32 = 168.0;
 const HIGHLIGHT_CIRCLE_H: f32 = 138.0;
+const TEXT_PANEL_H: f32 = 316.0;
 
 fn highlight_panel_height(tool: CanvasTool) -> f32 {
     if tool.is_highlight() {
@@ -218,6 +233,14 @@ fn fm_summary(decor: &Decor) -> String {
         format!("File manager · {}", decor.fm_kind.name())
     } else {
         "File manager · Off".to_owned()
+    }
+}
+
+fn text_summary(count: usize) -> String {
+    if count == 0 {
+        "Text".to_owned()
+    } else {
+        format!("Text · {count}")
     }
 }
 
@@ -284,6 +307,21 @@ enum MarkEdit {
         handle: CropHandle,
         start: Mark,
         square: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum LabelEdit {
+    Move {
+        index: usize,
+        start_x: f32,
+        start_y: f32,
+        start_pointer: (f32, f32),
+    },
+    Resize {
+        index: usize,
+        handle: CropHandle,
+        start: TextLabel,
     },
 }
 
@@ -376,6 +414,11 @@ pub struct PreviewApp {
     mark_draft: Option<MarkDraft>,
     selected_mark: Option<usize>,
     mark_edit: Option<MarkEdit>,
+    labels: Vec<TextLabel>,
+    label_style: LabelStyle,
+    label_draft: String,
+    selected_label: Option<usize>,
+    label_edit: Option<LabelEdit>,
     output_mode: OutputMode,
     output_dirty: bool,
     out_w: u32,
@@ -388,6 +431,7 @@ pub struct PreviewApp {
     shadow_open: bool,
     browser_open: bool,
     fm_open: bool,
+    text_open: bool,
     show_result: bool,
     result_tex: TextureHandle,
     output_version: u64,
@@ -431,6 +475,14 @@ fn mark_view_rect(mark: &Mark, fit: Rect, master_w: u32, master_h: u32) -> Rect 
     )
 }
 
+fn label_view_rect(label: &TextLabel, fit: Rect, canvas_w: u32, canvas_h: u32) -> Rect {
+    let (x0, y0, x1, y1) = label.bounds(canvas_w, canvas_h);
+    Rect::from_two_pos(
+        canvas_to_view(fit, canvas_w, canvas_h, x0, y0),
+        canvas_to_view(fit, canvas_w, canvas_h, x1, y1),
+    )
+}
+
 fn mark_handle_points(bounds: Rect) -> [(CropHandle, Pos2); 8] {
     let cx = bounds.center().x;
     let cy = bounds.center().y;
@@ -463,6 +515,19 @@ fn crop_limits(crop: CropRect) -> (f32, f32, f32, f32) {
         crop.y as f32,
         crop.right() as f32,
         crop.bottom() as f32,
+    )
+}
+
+fn view_to_canvas(fit: Rect, canvas_w: u32, canvas_h: u32, pos: Pos2) -> (f32, f32) {
+    let x = (pos.x - fit.min.x) / fit.width().max(0.001) * canvas_w.max(1) as f32;
+    let y = (pos.y - fit.min.y) / fit.height().max(0.001) * canvas_h.max(1) as f32;
+    (x, y)
+}
+
+fn canvas_to_view(fit: Rect, canvas_w: u32, canvas_h: u32, x: f32, y: f32) -> Pos2 {
+    Pos2::new(
+        fit.min.x + x / canvas_w.max(1) as f32 * fit.width(),
+        fit.min.y + y / canvas_h.max(1) as f32 * fit.height(),
     )
 }
 
@@ -718,6 +783,7 @@ impl PreviewApp {
                 self.out_h,
             );
             self.img = self.decor.apply(annotated);
+            label::apply(&mut self.img, &self.labels);
             self.output_dirty = false;
             self.output_version = self.output_version.wrapping_add(1);
         }
@@ -850,15 +916,37 @@ impl PreviewApp {
         ctx.request_repaint();
     }
 
+    fn labels_changed(&mut self, ctx: &egui::Context) {
+        self.output_dirty = true;
+        self.invalidate_status();
+        self.ensure_output();
+        ctx.request_repaint();
+    }
+
     fn undo_mark(&mut self, ctx: &egui::Context) {
         if self.mark_draft.take().is_some() {
             ctx.request_repaint();
+            return;
+        }
+        if self.canvas_tool.is_text() {
+            self.undo_label(ctx);
             return;
         }
         if self.marks.pop().is_some() {
             self.selected_mark = None;
             self.mark_edit = None;
             self.marks_changed(ctx);
+            return;
+        }
+        self.undo_label(ctx);
+    }
+
+    fn undo_label(&mut self, ctx: &egui::Context) {
+        if self.labels.pop().is_some() {
+            self.selected_label = None;
+            self.label_edit = None;
+            self.sync_label_draft();
+            self.labels_changed(ctx);
         }
     }
 
@@ -881,12 +969,116 @@ impl PreviewApp {
         self.crop_drag = None;
         self.mark_draft = None;
         self.mark_edit = None;
+        self.label_edit = None;
         if tool.is_highlight() {
             self.show_result = false;
+            self.selected_label = None;
+        } else if tool.is_text() {
+            self.selected_mark = None;
+            self.show_result = true;
+            self.text_open = true;
+            self.ensure_output();
         } else {
             self.selected_mark = None;
+            self.selected_label = None;
+            self.show_result = false;
         }
         ctx.request_repaint();
+    }
+
+    fn composed_canvas(&self) -> bool {
+        self.show_result || self.canvas_tool.is_text()
+    }
+
+    fn canvas_size(&self) -> (u32, u32) {
+        (self.img.width().max(1), self.img.height().max(1))
+    }
+
+    fn sync_label_draft(&mut self) {
+        self.label_draft = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.text.clone())
+            .unwrap_or_default();
+    }
+
+    fn select_label(&mut self, index: usize) {
+        let Some(label) = self.labels.get(index) else {
+            self.selected_label = None;
+            self.sync_label_draft();
+            return;
+        };
+        self.selected_label = Some(index);
+        self.label_style = label.style;
+        self.label_draft = label.text.clone();
+    }
+
+    fn apply_label_draft(&mut self, ctx: &egui::Context) {
+        label::clamp_text(&mut self.label_draft);
+        let Some(index) = self
+            .selected_label
+            .filter(|&index| index < self.labels.len())
+        else {
+            return;
+        };
+        if self.labels[index].text != self.label_draft {
+            self.labels[index].text = self.label_draft.clone();
+            self.labels[index].fit_box();
+            self.labels_changed(ctx);
+        }
+    }
+
+    fn apply_label_style(&mut self, ctx: &egui::Context, style: LabelStyle) {
+        let style = style.clamped();
+        self.label_style = style;
+        if let Some(index) = self
+            .selected_label
+            .filter(|&index| index < self.labels.len())
+        {
+            if self.labels[index].style != style {
+                let prev = self.labels[index].style;
+                self.labels[index].style = style;
+                if prev.size != style.size
+                    || prev.font != style.font
+                    || prev.weight != style.weight
+                    || prev.plate != style.plate
+                {
+                    self.labels[index].fit_box();
+                }
+                self.labels_changed(ctx);
+                return;
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn add_label_at(&mut self, ctx: &egui::Context, x: f32, y: f32) {
+        self.ensure_output();
+        let (cw, ch) = self.canvas_size();
+        let text = if self.label_draft.trim().is_empty() {
+            "Text".to_owned()
+        } else {
+            self.label_draft.clone()
+        };
+        let mut label = TextLabel::new(text, 0.0, 0.0, self.label_style);
+        label.set_pixel_origin(x, y, cw, ch);
+        self.labels.push(label);
+        self.select_label(self.labels.len() - 1);
+        self.labels_changed(ctx);
+    }
+
+    fn delete_selected_label(&mut self, ctx: &egui::Context) {
+        let Some(index) = self
+            .selected_label
+            .filter(|&index| index < self.labels.len())
+        else {
+            return;
+        };
+        self.labels.remove(index);
+        self.selected_label = None;
+        self.label_edit = None;
+        self.sync_label_draft();
+        self.labels_changed(ctx);
     }
 
     fn select_mark(&mut self, index: usize) {
@@ -1031,13 +1223,27 @@ impl PreviewApp {
     }
 
     fn on_save(&mut self, ctx: &egui::Context) {
-        let path = match self.resolved_target() {
+        let mut path = match self.resolved_target() {
             Ok(p) => p,
             Err(e) => {
                 self.status = Status::Error(e);
                 return;
             }
         };
+
+        // Saving again in this preview keeps the file already written and
+        // stores the new image under the next unused name.
+        if path.exists() && self.just_saved.as_deref() == Some(path.as_path()) {
+            let folder = save::expand_tilde(&self.folder);
+            self.filename = save::unused_filename(&folder, &save::default_filename());
+            path = match self.resolved_target() {
+                Ok(p) => p,
+                Err(e) => {
+                    self.status = Status::Error(e);
+                    return;
+                }
+            };
+        }
 
         // Existing file not written by this session? Ask for confirmation on
         // the next Save click, unless we're already confirming this path.
@@ -1737,20 +1943,16 @@ impl PreviewApp {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
             let selected = self.canvas_tool == tool;
-            let (fill, border, fg) = if selected {
-                (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-            } else if resp.hovered() {
-                (BG3, alpha(ACCENT, 120), TEXT)
-            } else {
-                (BG3, BORDER_SOFT, MUTED)
-            };
-            p.rect_filled(chip, CornerRadius::same(6), fill);
-            p.rect_stroke(
-                chip,
-                CornerRadius::same(6),
-                Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                StrokeKind::Inside,
-            );
+            let (fill, border, fg) = choice_colors(selected, resp.hovered());
+            p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+            if !selected {
+                p.rect_stroke(
+                    chip,
+                    CornerRadius::same(pill_radius(chip.height())),
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
             let icon_kind = if tool == CanvasTool::Box {
                 Icon::BoxMark
             } else {
@@ -1785,6 +1987,7 @@ impl PreviewApp {
                     "Circle a detail. Freehand draws a stroke; Ellipse drags a shape"
                 }
                 CanvasTool::Box => "Draw a box. Freehand sets any size; Square locks equal sides",
+                CanvasTool::Text => "Place and style text on the screenshot or padding",
             };
             if resp.on_hover_text(tip).clicked() {
                 clicked_tool = Some(tool);
@@ -1938,20 +2141,16 @@ impl PreviewApp {
                 if resp.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
-                let (fill, border, fg) = if selected {
-                    (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-                } else if resp.hovered() {
-                    (BG3, alpha(ACCENT, 120), TEXT)
-                } else {
-                    (BG3, BORDER_SOFT, MUTED)
-                };
-                p.rect_filled(chip, CornerRadius::same(6), fill);
-                p.rect_stroke(
-                    chip,
-                    CornerRadius::same(6),
-                    Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                    StrokeKind::Inside,
-                );
+                let (fill, border, fg) = choice_colors(selected, resp.hovered());
+                p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+                if !selected {
+                    p.rect_stroke(
+                        chip,
+                        CornerRadius::same(pill_radius(chip.height())),
+                        Stroke::new(1.0, border),
+                        StrokeKind::Inside,
+                    );
+                }
                 let g = p.layout_no_wrap(text.to_owned(), font_semibold(10.0), fg);
                 p.galley(
                     Pos2::new(
@@ -2054,20 +2253,16 @@ impl PreviewApp {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
             let selected = new.bg_mode == mode;
-            let (fill, border, fg) = if selected {
-                (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-            } else if resp.hovered() {
-                (BG3, alpha(ACCENT, 120), TEXT)
-            } else {
-                (BG3, BORDER_SOFT, MUTED)
-            };
-            p.rect_filled(chip, CornerRadius::same(6), fill);
-            p.rect_stroke(
-                chip,
-                CornerRadius::same(6),
-                Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                StrokeKind::Inside,
-            );
+            let (fill, border, fg) = choice_colors(selected, resp.hovered());
+            p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+            if !selected {
+                p.rect_stroke(
+                    chip,
+                    CornerRadius::same(pill_radius(chip.height())),
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
             let g = p.layout_no_wrap(text.to_owned(), font_semibold(10.0), fg);
             p.galley(
                 Pos2::new(
@@ -2098,10 +2293,14 @@ impl PreviewApp {
         } else {
             (BG3, BORDER_SOFT, if reset_active { MUTED } else { FAINT })
         };
-        p.rect_filled(reset_rect, CornerRadius::same(6), rfill);
+        p.rect_filled(
+            reset_rect,
+            CornerRadius::same(pill_radius(reset_rect.height())),
+            rfill,
+        );
         p.rect_stroke(
             reset_rect,
-            CornerRadius::same(6),
+            CornerRadius::same(pill_radius(reset_rect.height())),
             Stroke::new(1.0, rborder),
             StrokeKind::Inside,
         );
@@ -2481,20 +2680,16 @@ impl PreviewApp {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
             let selected = new.shadow_enabled == on;
-            let (fill, border, fg) = if selected {
-                (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-            } else if resp.hovered() {
-                (BG3, alpha(ACCENT, 120), TEXT)
-            } else {
-                (BG3, BORDER_SOFT, MUTED)
-            };
-            p.rect_filled(chip, CornerRadius::same(6), fill);
-            p.rect_stroke(
-                chip,
-                CornerRadius::same(6),
-                Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                StrokeKind::Inside,
-            );
+            let (fill, border, fg) = choice_colors(selected, resp.hovered());
+            p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+            if !selected {
+                p.rect_stroke(
+                    chip,
+                    CornerRadius::same(pill_radius(chip.height())),
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
             let g = p.layout_no_wrap(text.to_owned(), font_semibold(10.0), fg);
             p.galley(
                 Pos2::new(
@@ -2686,20 +2881,16 @@ impl PreviewApp {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
             let selected = new.browser_enabled == on;
-            let (fill, border, fg) = if selected {
-                (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-            } else if resp.hovered() {
-                (BG3, alpha(ACCENT, 120), TEXT)
-            } else {
-                (BG3, BORDER_SOFT, MUTED)
-            };
-            p.rect_filled(chip, CornerRadius::same(6), fill);
-            p.rect_stroke(
-                chip,
-                CornerRadius::same(6),
-                Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                StrokeKind::Inside,
-            );
+            let (fill, border, fg) = choice_colors(selected, resp.hovered());
+            p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+            if !selected {
+                p.rect_stroke(
+                    chip,
+                    CornerRadius::same(pill_radius(chip.height())),
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
             let g = p.layout_no_wrap(text.to_owned(), font_semibold(10.0), fg);
             p.galley(
                 Pos2::new(chip.center().x - g.size().x / 2.0, chip.center().y - g.size().y / 2.0),
@@ -2735,20 +2926,16 @@ impl PreviewApp {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 let selected = new.browser_enabled && new.browser_kind == kind;
-                let (fill, border, fg) = if selected {
-                    (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-                } else if resp.hovered() {
-                    (BG3, alpha(ACCENT, 120), TEXT)
-                } else {
-                    (BG3, BORDER_SOFT, MUTED)
-                };
-                p.rect_filled(chip, CornerRadius::same(6), fill);
-                p.rect_stroke(
-                    chip,
-                    CornerRadius::same(6),
-                    Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                    StrokeKind::Inside,
-                );
+                let (fill, border, fg) = choice_colors(selected, resp.hovered());
+                p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+                if !selected {
+                    p.rect_stroke(
+                        chip,
+                        CornerRadius::same(pill_radius(chip.height())),
+                        Stroke::new(1.0, border),
+                        StrokeKind::Inside,
+                    );
+                }
                 let g = p.layout_no_wrap(kind.name().to_owned(), font_semibold(9.5), fg);
                 p.galley(
                     Pos2::new(
@@ -2796,20 +2983,16 @@ impl PreviewApp {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 let selected = new.browser_enabled && new.browser_platform == plat;
-                let (fill, border, fg) = if selected {
-                    (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-                } else if resp.hovered() {
-                    (BG3, alpha(ACCENT, 120), TEXT)
-                } else {
-                    (BG3, BORDER_SOFT, MUTED)
-                };
-                p.rect_filled(chip, CornerRadius::same(6), fill);
-                p.rect_stroke(
-                    chip,
-                    CornerRadius::same(6),
-                    Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                    StrokeKind::Inside,
-                );
+                let (fill, border, fg) = choice_colors(selected, resp.hovered());
+                p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+                if !selected {
+                    p.rect_stroke(
+                        chip,
+                        CornerRadius::same(pill_radius(chip.height())),
+                        Stroke::new(1.0, border),
+                        StrokeKind::Inside,
+                    );
+                }
                 let g = p.layout_no_wrap(plat.name().to_owned(), font_semibold(9.5), fg);
                 p.galley(
                     Pos2::new(
@@ -2971,15 +3154,11 @@ impl PreviewApp {
             let resp = ui.interact(chip, id, Sense::click());
             if resp.hovered() { ctx.set_cursor_icon(CursorIcon::PointingHand); }
             let selected = new.fm_enabled == on;
-            let (fill, border, fg) = if selected {
-                (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-            } else if resp.hovered() {
-                (BG3, alpha(ACCENT, 120), TEXT)
-            } else {
-                (BG3, BORDER_SOFT, MUTED)
-            };
-            p.rect_filled(chip, CornerRadius::same(6), fill);
-            p.rect_stroke(chip, CornerRadius::same(6), Stroke::new(if selected { 1.2 } else { 1.0 }, border), StrokeKind::Inside);
+            let (fill, border, fg) = choice_colors(selected, resp.hovered());
+            p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+            if !selected {
+                p.rect_stroke(chip, CornerRadius::same(pill_radius(chip.height())), Stroke::new(1.0, border), StrokeKind::Inside);
+            }
             let g = p.layout_no_wrap(text.to_owned(), font_semibold(10.0), fg);
             p.galley(Pos2::new(chip.center().x - g.size().x / 2.0, chip.center().y - g.size().y / 2.0), g, fg);
             Self::mark_focus(&resp, p, chip, 6);
@@ -3012,20 +3191,16 @@ impl PreviewApp {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 let selected = new.fm_enabled && new.fm_kind == kind;
-                let (fill, border, fg) = if selected {
-                    (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-                } else if resp.hovered() {
-                    (BG3, alpha(ACCENT, 120), TEXT)
-                } else {
-                    (BG3, BORDER_SOFT, MUTED)
-                };
-                p.rect_filled(chip, CornerRadius::same(6), fill);
-                p.rect_stroke(
-                    chip,
-                    CornerRadius::same(6),
-                    Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                    StrokeKind::Inside,
-                );
+                let (fill, border, fg) = choice_colors(selected, resp.hovered());
+                p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+                if !selected {
+                    p.rect_stroke(
+                        chip,
+                        CornerRadius::same(pill_radius(chip.height())),
+                        Stroke::new(1.0, border),
+                        StrokeKind::Inside,
+                    );
+                }
                 let g = p.layout_no_wrap(kind.name().to_owned(), font_semibold(9.5), fg);
                 p.galley(
                     Pos2::new(
@@ -3087,20 +3262,16 @@ impl PreviewApp {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 let selected = new.fm_enabled && new.fm_minimal == minimal;
-                let (fill, border, fg) = if selected {
-                    (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-                } else if resp.hovered() {
-                    (BG3, alpha(ACCENT, 120), TEXT)
-                } else {
-                    (BG3, BORDER_SOFT, MUTED)
-                };
-                p.rect_filled(chip, CornerRadius::same(6), fill);
-                p.rect_stroke(
-                    chip,
-                    CornerRadius::same(6),
-                    Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                    StrokeKind::Inside,
-                );
+                let (fill, border, fg) = choice_colors(selected, resp.hovered());
+                p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+                if !selected {
+                    p.rect_stroke(
+                        chip,
+                        CornerRadius::same(pill_radius(chip.height())),
+                        Stroke::new(1.0, border),
+                        StrokeKind::Inside,
+                    );
+                }
                 let g = p.layout_no_wrap(text.to_owned(), font_semibold(9.5), fg);
                 p.galley(
                     Pos2::new(
@@ -3249,20 +3420,16 @@ impl PreviewApp {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
             let selected = *enabled == on;
-            let (fill, border, fg) = if selected {
-                (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-            } else if resp.hovered() {
-                (BG3, alpha(ACCENT, 120), TEXT)
-            } else {
-                (BG3, BORDER_SOFT, MUTED)
-            };
-            p.rect_filled(chip, CornerRadius::same(6), fill);
-            p.rect_stroke(
-                chip,
-                CornerRadius::same(6),
-                Stroke::new(if selected { 1.2 } else { 1.0 }, border),
-                StrokeKind::Inside,
-            );
+            let (fill, border, fg) = choice_colors(selected, resp.hovered());
+            p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+            if !selected {
+                p.rect_stroke(
+                    chip,
+                    CornerRadius::same(pill_radius(chip.height())),
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
             let g = p.layout_no_wrap(chip_text.to_owned(), font_semibold(10.0), fg);
             p.galley(
                 Pos2::new(
@@ -3493,20 +3660,21 @@ impl PreviewApp {
         if lock_resp.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
-        let (lock_fill, lock_border, lock_fg) = if self.aspect_locked {
-            (alpha(ACCENT, 30), alpha(ACCENT, 190), ACCENT_HOT)
-        } else if lock_resp.hovered() {
-            (BG3, alpha(ACCENT, 120), TEXT)
-        } else {
-            (BG3, BORDER_SOFT, MUTED)
-        };
-        p.rect_filled(lock_rect, CornerRadius::same(9), lock_fill);
-        p.rect_stroke(
+        let (lock_fill, lock_border, lock_fg) =
+            choice_colors(self.aspect_locked, lock_resp.hovered());
+        p.rect_filled(
             lock_rect,
-            CornerRadius::same(9),
-            Stroke::new(1.0, lock_border),
-            StrokeKind::Inside,
+            CornerRadius::same(pill_radius(lock_rect.height())),
+            lock_fill,
         );
+        if !self.aspect_locked {
+            p.rect_stroke(
+                lock_rect,
+                CornerRadius::same(pill_radius(lock_rect.height())),
+                Stroke::new(1.0, lock_border),
+                StrokeKind::Inside,
+            );
+        }
         icon(
             p,
             if self.aspect_locked {
@@ -3556,20 +3724,16 @@ impl PreviewApp {
             if resp.hovered() {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
-            let (fill, border, fg) = if active {
-                (alpha(ACCENT, 28), alpha(ACCENT, 210), ACCENT_HOT)
-            } else if resp.hovered() {
-                (BG3, alpha(ACCENT, 120), TEXT)
-            } else {
-                (BG3, BORDER_SOFT, MUTED)
-            };
-            p.rect_filled(chip, CornerRadius::same(7), fill);
-            p.rect_stroke(
-                chip,
-                CornerRadius::same(7),
-                Stroke::new(if active { 1.3 } else { 1.0 }, border),
-                StrokeKind::Inside,
-            );
+            let (fill, border, fg) = choice_colors(active, resp.hovered());
+            p.rect_filled(chip, CornerRadius::same(pill_radius(chip.height())), fill);
+            if !active {
+                p.rect_stroke(
+                    chip,
+                    CornerRadius::same(pill_radius(chip.height())),
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
             let g = p.layout_no_wrap(label.to_owned(), font_semibold(11.0), fg);
             p.galley(
                 Pos2::new(
@@ -3677,20 +3841,16 @@ impl PreviewApp {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
             let selected = self.crop_aspect == lock;
-            let (fill, border, fg) = if selected {
-                (alpha(ACCENT, 30), alpha(ACCENT, 200), ACCENT_HOT)
-            } else if resp.hovered() {
-                (BG3, alpha(ACCENT, 120), TEXT)
-            } else {
-                (BG3, BORDER_SOFT, MUTED)
-            };
-            p.rect_filled(chip, CornerRadius::same(7), fill);
-            p.rect_stroke(
-                chip,
-                CornerRadius::same(7),
-                Stroke::new(if selected { 1.3 } else { 1.0 }, border),
-                StrokeKind::Inside,
-            );
+            let (fill, border, fg) = choice_colors(selected, resp.hovered());
+            p.rect_filled(chip, CornerRadius::same(pill_radius(chip_h)), fill);
+            if !selected {
+                p.rect_stroke(
+                    chip,
+                    CornerRadius::same(pill_radius(chip_h)),
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
             let g = p.layout_no_wrap(lock.label().to_owned(), chip_font.clone(), fg);
             p.galley(
                 Pos2::new(
@@ -3723,10 +3883,10 @@ impl PreviewApp {
         } else {
             (BG3, BORDER_SOFT, if crop_is_full { FAINT } else { MUTED })
         };
-        p.rect_filled(reset_rect, CornerRadius::same(7), rfill);
+        p.rect_filled(reset_rect, CornerRadius::same(pill_radius(chip_h)), rfill);
         p.rect_stroke(
             reset_rect,
-            CornerRadius::same(7),
+            CornerRadius::same(pill_radius(chip_h)),
             Stroke::new(1.0, rborder),
             StrokeKind::Inside,
         );
@@ -4165,7 +4325,7 @@ impl PreviewApp {
                                 square: self.box_square || shift,
                                 style,
                             },
-                            CanvasTool::Crop => unreachable!(),
+                            CanvasTool::Crop | CanvasTool::Text => unreachable!(),
                         });
                     }
                 }
@@ -4404,6 +4564,662 @@ impl PreviewApp {
         }
     }
 
+    fn draw_text_panel(&mut self, ui: &mut Ui, p: &egui::Painter, rect: Rect, ctx: &egui::Context) {
+        p.rect_filled(rect, CornerRadius::same(12), BG2);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(12),
+            Stroke::new(1.0, BORDER_SOFT),
+            StrokeKind::Inside,
+        );
+        let x0 = rect.min.x + 12.0;
+        let x1 = rect.max.x - 12.0;
+        let y0 = rect.min.y + 10.0;
+
+        let label = "TEXT";
+        let label_galley = p.layout_no_wrap(label.to_owned(), font_mono(8.5), MUTED);
+        p.galley(
+            Pos2::new(x0, y0 + 11.0 - label_galley.size().y / 2.0),
+            label_galley,
+            MUTED,
+        );
+
+        let undo_w = 46.0;
+        let delete_w = 52.0;
+        let delete_rect =
+            Rect::from_min_size(Pos2::new(x1 - delete_w, y0), Vec2::new(delete_w, 22.0));
+        let undo_rect = Rect::from_min_size(
+            Pos2::new(delete_rect.min.x - 6.0 - undo_w, y0),
+            Vec2::new(undo_w, 22.0),
+        );
+        if self.paint_text_chip(
+            ui,
+            p,
+            ctx,
+            undo_rect,
+            "text_panel_undo",
+            "Undo",
+            !self.labels.is_empty(),
+            "Undo the last text caption",
+        ) {
+            self.undo_label(ctx);
+        }
+        if self.paint_text_chip(
+            ui,
+            p,
+            ctx,
+            delete_rect,
+            "text_panel_delete",
+            "Delete",
+            self.selected_label.is_some(),
+            "Delete the selected caption",
+        ) {
+            self.delete_selected_label(ctx);
+        }
+
+        let chip_y = y0 + 28.0;
+        let chip_gap = 4.0;
+        let chip_w = ((x1 - x0) - chip_gap * 2.0) / 3.0;
+        let place_rect = Rect::from_min_size(Pos2::new(x0, chip_y), Vec2::new(chip_w, 22.0));
+        let add_rect = Rect::from_min_size(
+            Pos2::new(x0 + chip_w + chip_gap, chip_y),
+            Vec2::new(chip_w, 22.0),
+        );
+        let plate_rect = Rect::from_min_size(
+            Pos2::new(x0 + (chip_w + chip_gap) * 2.0, chip_y),
+            Vec2::new(chip_w, 22.0),
+        );
+        if self.paint_choice_chip(
+            ui,
+            p,
+            ctx,
+            place_rect,
+            "text_panel_place",
+            "Place",
+            self.canvas_tool.is_text(),
+            "Click the styled image to add text on the screenshot or padding",
+        ) {
+            self.set_canvas_tool(ctx, CanvasTool::Text);
+        }
+        if self.paint_text_chip(
+            ui,
+            p,
+            ctx,
+            add_rect,
+            "text_panel_add",
+            "Add",
+            true,
+            "Add a caption in the centre of the styled image",
+        ) {
+            self.set_canvas_tool(ctx, CanvasTool::Text);
+            self.ensure_output();
+            let (cw, ch) = self.canvas_size();
+            let (w, h) = label::measure(
+                if self.label_draft.trim().is_empty() {
+                    "Text"
+                } else {
+                    self.label_draft.as_str()
+                },
+                self.label_style,
+            );
+            self.add_label_at(ctx, (cw as f32 - w) * 0.5, (ch as f32 - h) * 0.5);
+        }
+        let plate_on = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style.plate)
+            .unwrap_or(self.label_style.plate);
+        if self.paint_choice_chip(
+            ui,
+            p,
+            ctx,
+            plate_rect,
+            "text_panel_plate",
+            "Plate",
+            plate_on,
+            "Draw a rounded plate behind the selected caption",
+        ) {
+            let mut style = self
+                .selected_label
+                .and_then(|index| self.labels.get(index))
+                .map(|label| label.style)
+                .unwrap_or(self.label_style);
+            style.plate = !style.plate;
+            self.apply_label_style(ctx, style);
+        }
+
+        let field_rect = Rect::from_min_size(Pos2::new(x0, y0 + 56.0), Vec2::new(x1 - x0, 50.0));
+        p.rect_filled(field_rect, CornerRadius::same(8), BG0);
+        let field_frame = egui::Frame::NONE.inner_margin(Margin::symmetric(8, 6));
+        let te = egui::TextEdit::multiline(&mut self.label_draft)
+            .id_salt("preview_label_text")
+            .frame(field_frame)
+            .font(font_regular(12.5))
+            .text_color(TEXT)
+            .desired_width(field_rect.width() - 16.0)
+            .desired_rows(2)
+            .hint_text(egui::RichText::new("Caption text").color(MUTED));
+        let field_resp = ui.put(field_rect, te);
+        let field_border = if field_resp.has_focus() {
+            ACCENT
+        } else if field_resp.hovered() {
+            alpha(ACCENT, 150)
+        } else {
+            BORDER
+        };
+        p.rect_stroke(
+            field_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, field_border),
+            StrokeKind::Inside,
+        );
+        if field_resp.changed() {
+            self.apply_label_draft(ctx);
+        }
+
+        let slider_y = y0 + 112.0;
+        let slider_w = ((x1 - x0) - 10.0) / 2.0;
+        let mut size = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style.size)
+            .unwrap_or(self.label_style.size);
+        let mut opacity = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style.opacity)
+            .unwrap_or(self.label_style.opacity);
+        Self::decor_slider(
+            ui,
+            p,
+            Rect::from_min_size(Pos2::new(x0, slider_y), Vec2::new(slider_w, 36.0)),
+            ctx,
+            "text_size",
+            "SIZE",
+            &mut size,
+            LABEL_MAX_SIZE,
+            "px",
+            "Type size for the selected caption",
+        );
+        Self::decor_slider(
+            ui,
+            p,
+            Rect::from_min_size(
+                Pos2::new(x0 + slider_w + 10.0, slider_y),
+                Vec2::new(slider_w, 36.0),
+            ),
+            ctx,
+            "text_opacity",
+            "OPACITY",
+            &mut opacity,
+            LABEL_MAX_OPACITY,
+            "%",
+            "Opacity for the selected caption",
+        );
+        size = size.clamp(LABEL_MIN_SIZE, LABEL_MAX_SIZE);
+        opacity = opacity.clamp(LABEL_MIN_OPACITY, LABEL_MAX_OPACITY);
+        let current_style = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style)
+            .unwrap_or(self.label_style);
+        if size != current_style.size || opacity != current_style.opacity {
+            let mut style = current_style;
+            style.size = size;
+            style.opacity = opacity;
+            self.apply_label_style(ctx, style);
+        }
+        let current_style = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style)
+            .unwrap_or(self.label_style);
+
+        let swatch_y = y0 + 154.0;
+        let swatch_gap = 5.0;
+        let swatch = ((x1 - x0) - swatch_gap * (LABEL_COLORS.len() as f32 - 1.0))
+            / LABEL_COLORS.len() as f32;
+        let shown_color = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style.color)
+            .unwrap_or(self.label_style.color);
+        for (i, preset) in LABEL_COLORS.iter().enumerate() {
+            let chip = Rect::from_min_size(
+                Pos2::new(x0 + i as f32 * (swatch + swatch_gap), swatch_y),
+                Vec2::new(swatch, 18.0),
+            );
+            let id = ui.scope_id().with(("text_color", preset.name));
+            let resp = ui.interact(chip, id, Sense::click());
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            Self::paint_swatch(
+                p,
+                chip,
+                preset.color,
+                shown_color == preset.color,
+                resp.hovered(),
+            );
+            Self::mark_focus(&resp, p, chip, 5);
+            if resp
+                .on_hover_text(format!("{} · recolour the caption", preset.name))
+                .clicked()
+            {
+                let mut style = current_style;
+                style.color = preset.color;
+                self.apply_label_style(ctx, style);
+            }
+        }
+
+        let weight_y = y0 + 180.0;
+        let weight_gap = 4.0;
+        let weight_w = ((x1 - x0) - weight_gap * 3.0) / 4.0;
+        let shown_weight = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style.weight)
+            .unwrap_or(self.label_style.weight);
+        for (i, weight) in LabelWeight::ALL.into_iter().enumerate() {
+            let chip = Rect::from_min_size(
+                Pos2::new(x0 + i as f32 * (weight_w + weight_gap), weight_y),
+                Vec2::new(weight_w, 22.0),
+            );
+            if self.paint_choice_chip(
+                ui,
+                p,
+                ctx,
+                chip,
+                weight.label(),
+                weight.label(),
+                shown_weight == weight,
+                "Weight for the selected caption",
+            ) {
+                let mut style = current_style;
+                style.weight = weight;
+                self.apply_label_style(ctx, style);
+            }
+        }
+
+        let font_y = y0 + 208.0;
+        let font_gap = 4.0;
+        let font_w = ((x1 - x0) - font_gap * 2.0) / 3.0;
+        let shown_font = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style.font)
+            .unwrap_or(self.label_style.font);
+        for (i, font) in LabelFont::ALL.into_iter().enumerate() {
+            let chip = Rect::from_min_size(
+                Pos2::new(x0 + i as f32 * (font_w + font_gap), font_y),
+                Vec2::new(font_w, 22.0),
+            );
+            if self.paint_choice_chip(
+                ui,
+                p,
+                ctx,
+                chip,
+                font.label(),
+                font.label(),
+                shown_font == font,
+                "Typeface for the selected caption",
+            ) {
+                let mut style = current_style;
+                style.font = font;
+                self.apply_label_style(ctx, style);
+            }
+        }
+
+        let current_style = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style)
+            .unwrap_or(self.label_style);
+        let plate_swatch_y = y0 + 236.0;
+        let plate_swatch_gap = 4.0;
+        let plate_swatch = ((x1 - x0) - plate_swatch_gap * (PLATE_COLORS.len() as f32 - 1.0))
+            / PLATE_COLORS.len() as f32;
+        let shown_plate = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style.plate_color)
+            .unwrap_or(self.label_style.plate_color);
+        for (i, preset) in PLATE_COLORS.iter().enumerate() {
+            let chip = Rect::from_min_size(
+                Pos2::new(
+                    x0 + i as f32 * (plate_swatch + plate_swatch_gap),
+                    plate_swatch_y,
+                ),
+                Vec2::new(plate_swatch, 18.0),
+            );
+            let id = ui.scope_id().with(("text_plate_color", preset.name));
+            let resp = ui.interact(chip, id, Sense::click());
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            Self::paint_swatch(
+                p,
+                chip,
+                preset.color,
+                shown_plate == preset.color,
+                resp.hovered(),
+            );
+            Self::mark_focus(&resp, p, chip, 5);
+            if resp
+                .on_hover_text(format!("{} · recolour the caption plate", preset.name))
+                .clicked()
+            {
+                let mut style = current_style;
+                style.plate_color = preset.color;
+                self.apply_label_style(ctx, style);
+            }
+        }
+
+        let mut plate_opacity = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style.plate_opacity)
+            .unwrap_or(self.label_style.plate_opacity);
+        Self::decor_slider(
+            ui,
+            p,
+            Rect::from_min_size(Pos2::new(x0, y0 + 260.0), Vec2::new(x1 - x0, 36.0)),
+            ctx,
+            "text_plate_opacity",
+            "PLATE",
+            &mut plate_opacity,
+            LABEL_MAX_PLATE_OPACITY,
+            "%",
+            "Plate opacity for the selected caption. Zero leaves the plate transparent",
+        );
+        plate_opacity = plate_opacity.clamp(LABEL_MIN_PLATE_OPACITY, LABEL_MAX_PLATE_OPACITY);
+        let current_style = self
+            .selected_label
+            .and_then(|index| self.labels.get(index))
+            .map(|label| label.style)
+            .unwrap_or(self.label_style);
+        if plate_opacity != current_style.plate_opacity {
+            let mut style = current_style;
+            style.plate_opacity = plate_opacity;
+            self.apply_label_style(ctx, style);
+        }
+    }
+
+    fn paint_choice_chip(
+        &self,
+        ui: &mut Ui,
+        p: &egui::Painter,
+        ctx: &egui::Context,
+        rect: Rect,
+        id_salt: &'static str,
+        label: &str,
+        selected: bool,
+        tip: &str,
+    ) -> bool {
+        let resp = ui.interact(rect, ui.scope_id().with(id_salt), Sense::click());
+        if resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let (fill, border, fg) = choice_colors(selected, resp.hovered());
+        p.rect_filled(rect, CornerRadius::same(pill_radius(rect.height())), fill);
+        if !selected {
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(pill_radius(rect.height())),
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+        }
+        let g = p.layout_no_wrap(label.to_owned(), font_semibold(10.0), fg);
+        p.galley(
+            Pos2::new(
+                rect.center().x - g.size().x / 2.0,
+                rect.center().y - g.size().y / 2.0,
+            ),
+            g,
+            fg,
+        );
+        Self::mark_focus(&resp, p, rect, 6);
+        resp.on_hover_text(tip).clicked()
+    }
+
+    fn handle_text_canvas(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        canvas_rect: Rect,
+        fit_rect: Rect,
+    ) {
+        self.ensure_output();
+        let (cw, ch) = self.canvas_size();
+        let resp = ui.interact(
+            canvas_rect,
+            ui.scope_id().with("text_canvas"),
+            Sense::click_and_drag(),
+        );
+        let pointer_pos = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+        let press_origin = ctx.input(|i| i.pointer.press_origin());
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        let scale = (fit_rect.width() / cw.max(1) as f32).max(0.001);
+        let slop = (8.0 / scale).max(3.0);
+        let handle_radius = 12.0;
+
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(origin) = press_origin {
+                if canvas_rect.contains(origin) {
+                    let point = view_to_canvas(fit_rect, cw, ch, origin);
+                    let mut started_edit = false;
+                    if let Some(index) = self
+                        .selected_label
+                        .filter(|&index| index < self.labels.len())
+                    {
+                        let bounds = label_view_rect(&self.labels[index], fit_rect, cw, ch);
+                        if let Some(handle) = hit_mark_handle(origin, bounds, handle_radius) {
+                            self.label_edit = Some(LabelEdit::Resize {
+                                index,
+                                handle,
+                                start: self.labels[index].clone(),
+                            });
+                            started_edit = true;
+                        }
+                    }
+                    if !started_edit && fit_rect.contains(origin) {
+                        if let Some(index) =
+                            label::hit_label(&self.labels, point.0, point.1, cw, ch, slop)
+                        {
+                            self.select_label(index);
+                            let (x, y, _, _) = self.labels[index].bounds(cw, ch);
+                            self.label_edit = Some(LabelEdit::Move {
+                                index,
+                                start_x: x,
+                                start_y: y,
+                                start_pointer: point,
+                            });
+                        } else if self.selected_label.take().is_some() {
+                            self.sync_label_draft();
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(edit) = self.label_edit.clone() {
+            if resp.dragged_by(egui::PointerButton::Primary) || primary_down {
+                if let Some(ptr) = pointer_pos {
+                    let point = view_to_canvas(fit_rect, cw, ch, ptr);
+                    match edit {
+                        LabelEdit::Move {
+                            index,
+                            start_x,
+                            start_y,
+                            start_pointer,
+                        } => {
+                            if let Some(label) = self.labels.get_mut(index) {
+                                label.set_pixel_origin(start_x, start_y, cw, ch);
+                                label.translate(
+                                    point.0 - start_pointer.0,
+                                    point.1 - start_pointer.1,
+                                    cw,
+                                    ch,
+                                );
+                            }
+                        }
+                        LabelEdit::Resize {
+                            index,
+                            handle,
+                            start,
+                        } => {
+                            let next = annotate::resize_bounds(
+                                start.bounds(cw, ch),
+                                handle,
+                                point,
+                                0.0,
+                                0.0,
+                                cw as f32,
+                                ch as f32,
+                                LABEL_MIN_BOX,
+                                false,
+                            );
+                            if let Some(label) = self.labels.get_mut(index) {
+                                *label = start;
+                                label.set_bounds(next, cw, ch);
+                            }
+                        }
+                    }
+                    self.output_dirty = true;
+                    self.ensure_output();
+                    ctx.request_repaint();
+                }
+            }
+        }
+
+        let released = resp.drag_stopped_by(egui::PointerButton::Primary) || !primary_down;
+        if self.label_edit.is_some() && released {
+            self.label_edit = None;
+            self.labels_changed(ctx);
+        }
+
+        if resp.clicked_by(egui::PointerButton::Primary) && self.label_edit.is_none() {
+            if let Some(origin) = press_origin.or(pointer_pos) {
+                if fit_rect.contains(origin) {
+                    let point = view_to_canvas(fit_rect, cw, ch, origin);
+                    if let Some(index) =
+                        label::hit_label(&self.labels, point.0, point.1, cw, ch, slop)
+                    {
+                        self.select_label(index);
+                        ctx.request_repaint();
+                    } else if self.canvas_tool.is_text() {
+                        self.add_label_at(ctx, point.0, point.1);
+                    } else if self.selected_label.take().is_some() {
+                        self.sync_label_draft();
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+
+        if let Some(LabelEdit::Resize { handle, .. }) = self.label_edit {
+            self.set_handle_cursor(ctx, handle);
+        } else if self.label_edit.is_some() {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+        } else if resp.contains_pointer() {
+            if let Some(ptr) = ctx.input(|i| i.pointer.hover_pos()) {
+                if canvas_rect.contains(ptr) {
+                    let mut over_handle = false;
+                    if let Some(index) = self
+                        .selected_label
+                        .filter(|&index| index < self.labels.len())
+                    {
+                        let bounds = label_view_rect(&self.labels[index], fit_rect, cw, ch);
+                        if let Some(handle) = hit_mark_handle(ptr, bounds, handle_radius) {
+                            self.set_handle_cursor(ctx, handle);
+                            over_handle = true;
+                        }
+                    }
+                    if !over_handle && fit_rect.contains(ptr) {
+                        let point = view_to_canvas(fit_rect, cw, ch, ptr);
+                        if label::hit_label(&self.labels, point.0, point.1, cw, ch, slop).is_some()
+                        {
+                            ctx.set_cursor_icon(CursorIcon::Grab);
+                        } else if self.canvas_tool.is_text() {
+                            ctx.set_cursor_icon(CursorIcon::Text);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_label_overlay(&self, p: &egui::Painter, canvas_rect: Rect, fit_rect: Rect) {
+        let Some(index) = self
+            .selected_label
+            .filter(|&index| index < self.labels.len())
+        else {
+            return;
+        };
+        let (cw, ch) = self.canvas_size();
+        let (x0, y0, x1, y1) = self.labels[index].bounds(cw, ch);
+        let bounds = Rect::from_min_max(
+            canvas_to_view(fit_rect, cw, ch, x0, y0),
+            canvas_to_view(fit_rect, cw, ch, x1, y1),
+        );
+        let select = p.with_clip_rect(canvas_rect);
+        select.rect_stroke(
+            bounds.expand(3.0),
+            CornerRadius::same(3),
+            Stroke::new(1.2, alpha(ACCENT, 210)),
+            StrokeKind::Outside,
+        );
+        let active_handle = match &self.label_edit {
+            Some(LabelEdit::Resize { handle, .. }) => Some(*handle),
+            _ => None,
+        };
+        for (handle, pos) in mark_handle_points(bounds) {
+            let active = active_handle == Some(handle);
+            if handle.is_corner() {
+                let outer = Rect::from_center_size(pos, Vec2::splat(11.0));
+                select.rect_filled(
+                    outer,
+                    CornerRadius::same(3),
+                    Color32::from_rgba_unmultiplied(4, 7, 12, 225),
+                );
+                let inner = Rect::from_center_size(pos, Vec2::splat(7.0));
+                select.rect_filled(
+                    inner,
+                    CornerRadius::same(2),
+                    if active {
+                        ACCENT_HOT
+                    } else {
+                        Color32::from_rgb(250, 252, 255)
+                    },
+                );
+            } else {
+                let horizontal = matches!(handle, CropHandle::N | CropHandle::S);
+                let size = if horizontal {
+                    Vec2::new(16.0, 6.0)
+                } else {
+                    Vec2::new(6.0, 16.0)
+                };
+                let outer = Rect::from_center_size(pos, size + Vec2::splat(2.0));
+                select.rect_filled(
+                    outer,
+                    CornerRadius::same(3),
+                    Color32::from_rgba_unmultiplied(4, 7, 12, 225),
+                );
+                let inner = Rect::from_center_size(pos, size);
+                select.rect_filled(
+                    inner,
+                    CornerRadius::same(2),
+                    if active {
+                        ACCENT_HOT
+                    } else {
+                        Color32::from_rgb(250, 252, 255)
+                    },
+                );
+            }
+        }
+    }
+
     fn draw_ui(&mut self, ui: &mut Ui) -> Option<Action> {
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect().expand(2.0);
@@ -4412,18 +5228,20 @@ impl PreviewApp {
 
         // Context menu / paste not needed; keep keyboard shortcuts out of text edits for Ctrl+C only.
         let editing = ctx.text_edit_focused();
-        let (ctrl, key_s, key_shift, key_c, key_n, key_z, key_esc, key_h) = ctx.input(|i| {
-            (
-                i.modifiers.ctrl || i.modifiers.command,
-                i.key_pressed(Key::S),
-                i.modifiers.shift,
-                i.key_pressed(Key::C),
-                i.key_pressed(Key::N),
-                i.key_pressed(Key::Z),
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::H),
-            )
-        });
+        let (ctrl, key_s, key_shift, key_c, key_n, key_z, key_esc, key_h, key_delete) =
+            ctx.input(|i| {
+                (
+                    i.modifiers.ctrl || i.modifiers.command,
+                    i.key_pressed(Key::S),
+                    i.modifiers.shift,
+                    i.key_pressed(Key::C),
+                    i.key_pressed(Key::N),
+                    i.key_pressed(Key::Z),
+                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::H),
+                    i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
+                )
+            });
         if key_h && !editing && !ctrl {
             self.show_help = !self.show_help;
             ctx.request_repaint();
@@ -4437,6 +5255,8 @@ impl PreviewApp {
             action = Some(Action::Copy);
         } else if ctrl && key_z && !editing && !key_shift {
             self.undo_mark(&ctx);
+        } else if key_delete && !editing && !ctrl {
+            self.delete_selected_label(&ctx);
         } else if ctrl && key_n {
             action = Some(Action::NewCapture);
         } else if key_esc {
@@ -4459,27 +5279,7 @@ impl PreviewApp {
             }
         }
 
-        // ── Background ───────────────────────────────────────────────────────
-        vertical_gradient(
-            &p,
-            rect,
-            Color32::from_rgb(12, 17, 25),
-            Color32::from_rgb(8, 12, 17),
-        );
-        radial_glow(
-            &p,
-            Pos2::new(rect.max.x - 80.0, rect.min.y + 10.0),
-            460.0,
-            ACCENT,
-            10,
-        );
-        radial_glow(
-            &p,
-            Pos2::new(rect.min.x + 80.0, rect.max.y - 10.0),
-            460.0,
-            CYAN,
-            9,
-        );
+        p.rect_filled(rect, 0.0, BG1);
 
         let pad = 24.0;
         let left = rect.min.x + pad;
@@ -4517,7 +5317,7 @@ impl PreviewApp {
         p.text(
             Pos2::new(div_x + 15.0, header_cy),
             Align2::LEFT_CENTER,
-            "Screenshot preview",
+            "Preview and finish",
             font_regular(13.5),
             MUTED,
         );
@@ -4549,7 +5349,7 @@ impl PreviewApp {
         );
 
         // ── Preview card ─────────────────────────────────────────────────────
-        card(&p, preview_rect, 18, CARD, BORDER_SOFT);
+        card(&p, preview_rect, 16, BG0, BORDER_SOFT);
         let view_rect = Rect::from_min_max(
             Pos2::new(preview_rect.min.x + 16.0, preview_rect.min.y + 16.0),
             Pos2::new(preview_rect.max.x - 16.0, preview_rect.max.y - 52.0),
@@ -4607,14 +5407,19 @@ impl PreviewApp {
         let (mw, mh) = self.master_size();
         let fit_scale: f32;
 
-        if self.show_result {
+        if self.composed_canvas() {
             // Result preview: show the exact styled PNG that save/copy produces.
+            // Text placement uses the same canvas so captions can sit on padding.
             self.ensure_output();
             self.sync_result_texture();
             let tool_cy = toolbar_rect.center().y;
             icon(
                 &p,
-                Icon::Eye,
+                if self.canvas_tool.is_text() {
+                    Icon::Text
+                } else {
+                    Icon::Eye
+                },
                 Rect::from_center_size(
                     Pos2::new(toolbar_rect.min.x + 13.5, tool_cy),
                     Vec2::splat(13.0),
@@ -4625,7 +5430,11 @@ impl PreviewApp {
             p.text(
                 Pos2::new(toolbar_rect.min.x + 26.0, tool_cy),
                 Align2::LEFT_CENTER,
-                "RESULT PREVIEW",
+                if self.canvas_tool.is_text() {
+                    "TEXT"
+                } else {
+                    "RESULT PREVIEW"
+                },
                 font_mono(8.5),
                 MUTED,
             );
@@ -4653,6 +5462,8 @@ impl PreviewApp {
                 .clamp(0.001, 4.0);
             let fit_size = Vec2::new((iw * fit_scale).max(1.0), (ih * fit_scale).max(1.0));
             let fit_rect = Rect::from_center_size(canvas_rect.center(), fit_size);
+            self.handle_text_canvas(ui, &ctx, canvas_rect, fit_rect);
+            self.sync_result_texture();
             let clip = p.with_clip_rect(canvas_rect);
             // Crisp checkerboard directly behind the result so transparent
             // padding and rounded corners read clearly against it.
@@ -4664,9 +5475,9 @@ impl PreviewApp {
                 for j in 0..rows {
                     for i in 0..cols {
                         let color = if (i + j) % 2 == 0 {
-                            Color32::from_rgb(42, 51, 66)
+                            Color32::from_rgb(40, 42, 47)
                         } else {
-                            Color32::from_rgb(27, 34, 46)
+                            Color32::from_rgb(26, 27, 33)
                         };
                         chk.rect_filled(
                             Rect::from_min_size(
@@ -4694,6 +5505,7 @@ impl PreviewApp {
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 45)),
                 StrokeKind::Inside,
             );
+            self.draw_label_overlay(&p, canvas_rect, fit_rect);
         } else {
             // Crop stays at the top of the preview. Highlight tools live in the sidebar.
             self.draw_crop_toolbar(ui, &p, toolbar_rect, &ctx);
@@ -4788,13 +5600,15 @@ impl PreviewApp {
             Pos2::new(canvas_rect.min.x + 10.0, canvas_rect.min.y + 10.0),
             Align2::LEFT_TOP,
             &readout,
-            Some(if self.show_result {
+            Some(if self.canvas_tool.is_text() {
+                Icon::Text
+            } else if self.composed_canvas() {
                 Icon::Eye
             } else {
                 Icon::Crop
             }),
             TEXT_SOFT,
-            Color32::from_rgba_unmultiplied(10, 14, 20, 215),
+            Color32::from_rgba_unmultiplied(17, 19, 24, 215),
             Color32::from_rgba_unmultiplied(255, 255, 255, 32),
         );
 
@@ -4813,7 +5627,7 @@ impl PreviewApp {
                     "SAVED",
                     Some(Icon::Check),
                     SUCCESS,
-                    Color32::from_rgba_unmultiplied(12, 36, 26, 230),
+                    Color32::from_rgba_unmultiplied(0, 55, 49, 230),
                     alpha(SUCCESS, 150),
                 );
                 if self
@@ -4877,20 +5691,20 @@ impl PreviewApp {
         if toggle_resp.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
-        let (tfill, tborder, tfg) = if self.show_result {
-            (alpha(ACCENT, 26), alpha(ACCENT, 190), ACCENT_HOT)
-        } else if toggle_resp.hovered() {
-            (BG3, alpha(ACCENT, 130), TEXT)
-        } else {
-            (BG2, BORDER_SOFT, MUTED)
-        };
-        p.rect_filled(toggle_rect, CornerRadius::same(8), tfill);
-        p.rect_stroke(
+        let (tfill, tborder, tfg) = choice_colors(self.composed_canvas(), toggle_resp.hovered());
+        p.rect_filled(
             toggle_rect,
-            CornerRadius::same(8),
-            Stroke::new(1.0, tborder),
-            StrokeKind::Inside,
+            CornerRadius::same(pill_radius(toggle_h)),
+            tfill,
         );
+        if !self.composed_canvas() {
+            p.rect_stroke(
+                toggle_rect,
+                CornerRadius::same(pill_radius(toggle_h)),
+                Stroke::new(1.0, tborder),
+                StrokeKind::Inside,
+            );
+        }
         icon(
             &p,
             Icon::Eye,
@@ -4904,7 +5718,7 @@ impl PreviewApp {
         p.text(
             Pos2::new(toggle_rect.min.x + 27.0, foot_cy),
             Align2::LEFT_CENTER,
-            if self.show_result {
+            if self.composed_canvas() {
                 "Back to crop"
             } else {
                 "Result preview"
@@ -4912,15 +5726,21 @@ impl PreviewApp {
             font_semibold(11.0),
             tfg,
         );
-        let toggle_tip = if self.show_result {
+        let toggle_tip = if self.composed_canvas() {
             "Return to the crop editor"
         } else {
             "Preview the exact styled image that will be saved or copied"
         };
         Self::mark_focus(&toggle_resp, &p, toggle_rect, 8);
         if toggle_resp.on_hover_text(toggle_tip).clicked() {
-            self.show_result = !self.show_result;
-            if self.show_result {
+            if self.composed_canvas() {
+                if self.canvas_tool.is_text() {
+                    self.set_canvas_tool(&ctx, CanvasTool::Crop);
+                } else {
+                    self.show_result = false;
+                }
+            } else {
+                self.show_result = true;
                 self.ensure_output();
             }
             ctx.request_repaint();
@@ -4929,8 +5749,14 @@ impl PreviewApp {
         // Footer hint fits between the dimensions and the preview toggle.
         let hint_right = toggle_rect.min.x - 12.0;
         let hint_avail = (hint_right - left_end - 10.0).max(0.0);
-        if self.show_result {
-            let hint = "exact save output · checkerboard shows transparency";
+        if self.composed_canvas() {
+            let hint = if self.canvas_tool.is_text() {
+                "click to add text  ·  drag a caption to move or resize it"
+            } else if !self.labels.is_empty() {
+                "drag a caption to move or resize it  ·  exact save output"
+            } else {
+                "exact save output · checkerboard shows transparency"
+            };
             let g = p.layout_no_wrap(hint.to_owned(), font_mono(9.5), MUTED);
             if g.size().x <= hint_avail {
                 p.galley(
@@ -5000,7 +5826,7 @@ impl PreviewApp {
         }
 
         // ── Sidebar ──────────────────────────────────────────────────────────
-        card(&p, side_rect, 18, CARD, BORDER_SOFT);
+        card(&p, side_rect, 16, BG2, BORDER_SOFT);
         let sidebar_view = Rect::from_min_max(
             Pos2::new(side_rect.min.x + 22.0, side_rect.min.y + 22.0),
             Pos2::new(side_rect.max.x - 14.0, side_rect.max.y - 20.0),
@@ -5086,14 +5912,14 @@ impl PreviewApp {
         p.text(
             Pos2::new(inner_x, y),
             Align2::LEFT_TOP,
-            "Review & save",
-            font_bold(21.0),
+            "Preview and finish",
+            font_semibold(20.0),
             TEXT,
         );
         p.text(
             Pos2::new(inner_x, y + 28.0),
             Align2::LEFT_TOP,
-            "Nothing is written to disk until you save.",
+            "Local only. Nothing is saved until you save.",
             font_regular(12.5),
             MUTED,
         );
@@ -5113,6 +5939,30 @@ impl PreviewApp {
             Rect::from_min_size(Pos2::new(inner_x, y), Vec2::new(inner_w, highlight_h));
         self.draw_highlight_panel(ui, &p, highlight_rect, &ctx);
         y += highlight_h + gap;
+
+        let text_row =
+            Rect::from_min_size(Pos2::new(inner_x, y), Vec2::new(inner_w, SECTION_ROW_H));
+        if Self::draw_section_row(
+            ui,
+            &p,
+            text_row,
+            &ctx,
+            "text_section",
+            &text_summary(self.labels.len()),
+            self.text_open,
+            "Show caption text, fonts, plate colour, and opacity",
+        ) {
+            self.text_open = !self.text_open;
+        }
+        y += SECTION_ROW_H;
+        if self.text_open {
+            y += 8.0;
+            let text_rect =
+                Rect::from_min_size(Pos2::new(inner_x, y), Vec2::new(inner_w, TEXT_PANEL_H));
+            self.draw_text_panel(ui, &p, text_rect, &ctx);
+            y += TEXT_PANEL_H;
+        }
+        y += gap;
 
         let style_row =
             Rect::from_min_size(Pos2::new(inner_x, y), Vec2::new(inner_w, SECTION_ROW_H));
@@ -5546,7 +6396,7 @@ impl eframe::App for PreviewApp {
 
         let mut action: Option<Action> = None;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG0))
+            .frame(egui::Frame::new().fill(BG1))
             .show(ui, |ui| {
                 action = self.draw_ui(ui);
             });
@@ -5597,7 +6447,7 @@ pub fn run(opts: PreviewOptions) -> Result<i32, String> {
     } else {
         (
             save::pretty_folder(&save::default_pictures_dir().to_string_lossy()),
-            save::default_filename(),
+            save::unused_filename(&save::default_pictures_dir(), &save::default_filename()),
         )
     };
 
@@ -5609,8 +6459,8 @@ pub fn run(opts: PreviewOptions) -> Result<i32, String> {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustShot — Preview")
             .with_app_id("rustshot-preview")
-            .with_inner_size([1180.0, 900.0])
-            .with_min_inner_size([960.0, 640.0])
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([1100.0, 680.0])
             .with_resizable(true)
             .with_icon(theme::app_icon()),
         centered: true,
@@ -5660,6 +6510,11 @@ pub fn run(opts: PreviewOptions) -> Result<i32, String> {
                 mark_draft: None,
                 selected_mark: None,
                 mark_edit: None,
+                labels: Vec::new(),
+                label_style: LabelStyle::default(),
+                label_draft: String::new(),
+                selected_label: None,
+                label_edit: None,
                 output_mode,
                 output_dirty: false,
                 out_w,
@@ -5672,6 +6527,7 @@ pub fn run(opts: PreviewOptions) -> Result<i32, String> {
                 shadow_open: false,
                 browser_open: false,
                 fm_open: false,
+                text_open: false,
                 show_result: false,
                 result_tex,
                 output_version: 1,
@@ -5788,6 +6644,8 @@ mod tests {
         );
         decor.bg_mode = BgMode::Transparent;
         assert_eq!(style_summary(&decor), "Style · None");
+        assert_eq!(text_summary(0), "Text");
+        assert_eq!(text_summary(2), "Text · 2");
     }
 
     #[test]
@@ -5799,6 +6657,12 @@ mod tests {
             highlight_panel_height(CanvasTool::Circle),
             highlight_panel_height(CanvasTool::Box)
         );
+        assert_eq!(
+            highlight_panel_height(CanvasTool::Text),
+            highlight_panel_height(CanvasTool::Crop)
+        );
+        assert!(CanvasTool::Text.is_text());
+        assert!(!CanvasTool::Text.is_highlight());
     }
 
     #[test]

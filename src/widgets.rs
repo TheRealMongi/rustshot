@@ -26,6 +26,7 @@ pub enum Icon {
     Eye,
     Pen,
     BoxMark,
+    Text,
     Window,
 }
 
@@ -319,6 +320,11 @@ pub fn icon(p: &egui::Painter, which: Icon, rect: Rect, color: Color32, width: f
                 StrokeKind::Inside,
             );
         }
+        Icon::Text => {
+            line(p, r, (0.22, 0.22), (0.78, 0.22), width, color);
+            line(p, r, (0.50, 0.22), (0.50, 0.80), width, color);
+            line(p, r, (0.34, 0.80), (0.66, 0.80), width, color);
+        }
         Icon::Window => {
             let body = Rect::from_min_max(pt(r, 0.10, 0.16), pt(r, 0.90, 0.84));
             p.rect_stroke(
@@ -430,14 +436,12 @@ pub fn button(
         ButtonKind::Primary => {
             if !spec.enabled {
                 (alpha(BORDER, 120), Color32::TRANSPARENT, FAINT)
-            } else if pressed {
+            } else if pressed || hovered {
                 (
-                    Color32::from_rgb(210, 98, 44),
+                    ACCENT_HOT,
                     Color32::TRANSPARENT,
-                    ACCENT_TEXT,
+                    Color32::from_rgb(78, 17, 0),
                 )
-            } else if hovered {
-                (ACCENT_HOT, alpha(Color32::WHITE, 40), ACCENT_TEXT)
             } else {
                 (ACCENT, Color32::TRANSPARENT, ACCENT_TEXT)
             }
@@ -467,33 +471,15 @@ pub fn button(
     };
 
     let p = ui.painter_at(rect.expand(5.0));
-    if spec.kind == ButtonKind::Primary && spec.enabled && !pressed {
-        // soft warm shadow under the primary action
-        for i in 1..=3 {
-            let grow = i as f32 * 1.2;
-            p.rect_filled(
-                rect.expand(grow).translate(Vec2::new(0.0, 2.0)),
-                CornerRadius::same(11 + i as u8),
-                alpha(ACCENT, (10 - i * 2).max(0) as u8),
-            );
-        }
-    }
-    p.rect_filled(rect, CornerRadius::same(11), fill);
+    let radius = pill_radius(rect.height());
+    p.rect_filled(rect, CornerRadius::same(radius), fill);
     if border != Color32::TRANSPARENT {
         p.rect_stroke(
             rect,
-            CornerRadius::same(11),
+            CornerRadius::same(radius),
             Stroke::new(1.0, border),
             StrokeKind::Inside,
         );
-    }
-    if hovered && spec.kind == ButtonKind::Secondary {
-        // subtle top highlight
-        let top = Rect::from_min_size(
-            rect.min + Vec2::new(11.0, 1.0),
-            Vec2::new(rect.width() - 22.0, 1.0),
-        );
-        p.rect_filled(top, CornerRadius::ZERO, alpha(Color32::WHITE, 14));
     }
 
     let font = font_semibold(15.5);
@@ -594,7 +580,7 @@ pub fn button(
     let _ = content_w;
 
     if spec.enabled && resp.has_focus() {
-        focus_ring(&p, rect, 11);
+        focus_ring(&p, rect, radius);
     }
 
     resp
@@ -609,39 +595,35 @@ fn sc_galley_with_color(
     p.layout_no_wrap(text.to_owned(), font_mono(size), color)
 }
 
-/// Draw a brand mark (rounded accent tile + reticle) inside `rect`.
-pub fn brand_mark(p: &egui::Painter, rect: Rect, with_glow: bool) {
+/// Draw a brand mark (crop corners + sage focus) inside `rect`.
+pub fn brand_mark(p: &egui::Painter, rect: Rect, _with_glow: bool) {
     let r = rect.width().min(rect.height());
     let tile = Rect::from_center_size(rect.center(), Vec2::splat(r));
-    let radius = (r * 0.26) as u8;
-    if with_glow {
-        for i in 1..=4 {
-            p.rect_filled(
-                tile.expand(i as f32 * 1.8),
-                CornerRadius::same((radius as u16 + i * 2).min(255) as u8),
-                alpha(ACCENT, 16 - i as u8 * 3),
-            );
-        }
-    }
-    // dark tile with warm gradient feel
-    p.rect_filled(tile, CornerRadius::same(radius), BG0);
+    let radius = (r * 0.28) as u8;
+    p.rect_filled(tile, CornerRadius::same(radius), BG3);
     p.rect_stroke(
         tile,
         CornerRadius::same(radius),
-        Stroke::new(1.0, alpha(ACCENT, 180)),
+        Stroke::new(1.0, BORDER),
         StrokeKind::Inside,
     );
-    let c = tile.center();
-    let ring = r * 0.25;
-    p.circle_stroke(c, ring, Stroke::new((r * 0.075).max(2.0), ACCENT));
-    // ticks
-    let w = (r * 0.06).max(2.0);
-    for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-        let a = Pos2::new(c.x + dx * r * 0.33, c.y + dy * r * 0.33);
-        let b = Pos2::new(c.x + dx * r * 0.45, c.y + dy * r * 0.45);
-        p.line_segment([a, b], Stroke::new(w, ACCENT_HOT));
-    }
-    p.circle_filled(c, (r * 0.085).max(2.0), CYAN);
+    let inset = r * 0.22;
+    let arm = r * 0.16;
+    let w = (r * 0.07).max(1.6);
+    let stroke = Stroke::new(w, ACCENT);
+    let x0 = tile.min.x + inset;
+    let y0 = tile.min.y + inset;
+    let x1 = tile.max.x - inset;
+    let y1 = tile.max.y - inset;
+    p.line_segment([Pos2::new(x0, y0 + arm), Pos2::new(x0, y0)], stroke);
+    p.line_segment([Pos2::new(x0, y0), Pos2::new(x0 + arm, y0)], stroke);
+    p.line_segment([Pos2::new(x1 - arm, y0), Pos2::new(x1, y0)], stroke);
+    p.line_segment([Pos2::new(x1, y0), Pos2::new(x1, y0 + arm)], stroke);
+    p.line_segment([Pos2::new(x1, y1 - arm), Pos2::new(x1, y1)], stroke);
+    p.line_segment([Pos2::new(x1, y1), Pos2::new(x1 - arm, y1)], stroke);
+    p.line_segment([Pos2::new(x0 + arm, y1), Pos2::new(x0, y1)], stroke);
+    p.line_segment([Pos2::new(x0, y1), Pos2::new(x0, y1 - arm)], stroke);
+    p.circle_stroke(tile.center(), r * 0.14, Stroke::new(w, CYAN));
 }
 
 /// A tiny status/feature pill with an icon and text. Returns the painted rect.
@@ -655,17 +637,17 @@ pub fn badge(
     bg: Color32,
     border: Color32,
 ) -> Rect {
-    let font = font_mono(11.0);
+    let font = font_medium(11.5);
     let galley = p.layout_no_wrap(text.to_owned(), font.clone(), fg);
-    let pad_x = 9.0;
+    let pad_x = 10.0;
     let icon_w = if icon_kind.is_some() { 15.0 } else { 0.0 };
-    let w = galley.size().x + pad_x * 2.0 + icon_w + if icon_kind.is_some() { 5.0 } else { 0.0 };
-    let h = 24.0;
+    let w = galley.size().x + pad_x * 2.0 + icon_w + if icon_kind.is_some() { 6.0 } else { 0.0 };
+    let h = 26.0;
     let rect = anchor.anchor_size(pos, Vec2::new(w, h));
-    p.rect_filled(rect, CornerRadius::same(12), bg);
+    p.rect_filled(rect, CornerRadius::same(13), bg);
     p.rect_stroke(
         rect,
-        CornerRadius::same(12),
+        CornerRadius::same(13),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );

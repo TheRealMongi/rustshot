@@ -22,6 +22,33 @@ pub(crate) fn default_filename() -> String {
     )
 }
 
+/// Keep `preferred` when that name is free in `folder`. Otherwise add `-2`,
+/// `-3`, and so on before `.png` so a later save cannot replace an earlier file.
+pub(crate) fn unused_filename(folder: &Path, preferred: &str) -> String {
+    let mut name = preferred.trim().to_owned();
+    if name.is_empty() {
+        name = default_filename();
+    }
+    if !name.to_lowercase().ends_with(".png") {
+        name.push_str(".png");
+    }
+    if !folder.join(&name).exists() {
+        return name;
+    }
+    let stem = Path::new(&name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("rustshot");
+    for n in 2..10_000 {
+        let candidate = format!("{stem}-{n}.png");
+        if !folder.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    format!("{stem}-{}.png", std::process::id())
+}
+
 pub(crate) fn pretty_folder(path: &str) -> String {
     let trimmed = path.trim();
     if let Some(home) = dirs::home_dir() {
@@ -61,8 +88,9 @@ pub(crate) fn resolve_save_target(filename: &str, folder: &str) -> Result<PathBu
 }
 
 /// True when saving `path` must wait for a second confirmation click.
-/// A path this session just wrote, or the path already being confirmed, can
-/// be replaced immediately. `--auto-save` does not use this check.
+/// Save PNG writes a new unused name after this preview has already saved.
+/// Save As can still replace the path this preview just wrote, or the path
+/// already being confirmed. `--auto-save` does not use this check.
 pub(crate) fn needs_overwrite_confirm(
     path: &Path,
     just_saved: Option<&Path>,
@@ -155,6 +183,34 @@ mod tests {
     fn save_target_rejects_empty_name_or_folder() {
         assert!(resolve_save_target("  ", "/tmp/shots").is_err());
         assert!(resolve_save_target("shot", "  ").is_err());
+    }
+
+    #[test]
+    fn unused_filename_keeps_a_free_name_and_suffixes_a_taken_one() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustshot-unused-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            unused_filename(&dir, "rustshot-2026-12-28_14-05-23.png"),
+            "rustshot-2026-12-28_14-05-23.png"
+        );
+        std::fs::write(dir.join("rustshot-2026-12-28_14-05-23.png"), b"first").unwrap();
+        assert_eq!(
+            unused_filename(&dir, "rustshot-2026-12-28_14-05-23.png"),
+            "rustshot-2026-12-28_14-05-23-2.png"
+        );
+        std::fs::write(dir.join("rustshot-2026-12-28_14-05-23-2.png"), b"second").unwrap();
+        assert_eq!(
+            unused_filename(&dir, "rustshot-2026-12-28_14-05-23.png"),
+            "rustshot-2026-12-28_14-05-23-3.png"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

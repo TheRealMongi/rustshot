@@ -1,23 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#121B26"/>
-      <stop offset="1" stop-color="#0A0F17"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0" stop-color="#F07A3F" stop-opacity="0.22"/>
-      <stop offset="1" stop-color="#F07A3F" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#bg)"/>
-  <circle cx="128" cy="128" r="118" fill="url(#glow)"/>
-  <g stroke="#F07A3F" stroke-width="12">
-    <line x1="128" y1="18" x2="128" y2="48"/>
-    <line x1="128" y1="208" x2="128" y2="238"/>
-    <line x1="18" y1="128" x2="48" y2="128"/>
-    <line x1="208" y1="128" x2="238" y2="128"/>
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#282A2F"/>
+  <g fill="none" stroke="#FFB59E" stroke-width="14" stroke-linecap="round">
+    <path d="M56 96V72c0-8.8 7.2-16 16-16h24"/>
+    <path d="M160 56h24c8.8 0 16 7.2 16 16v24"/>
+    <path d="M200 160v24c0 8.8-7.2 16-16 16h-24"/>
+    <path d="M96 200H72c-8.8 0-16-7.2-16-16v-24"/>
   </g>
-  <circle cx="128" cy="128" r="64" fill="none" stroke="#F07A3F" stroke-width="14"/>
-  <circle cx="128" cy="128" r="36" fill="#0C1118"/>
-  <circle cx="128" cy="128" r="24" fill="#5CC8F5"/>
+  <circle cx="128" cy="128" r="28" fill="none" stroke="#7ED6C8" stroke-width="12"/>
 </svg>

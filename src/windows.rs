@@ -358,80 +358,68 @@ impl WindowPickerApp {
         let rect = ui.max_rect().expand(2.0);
         let p = ui.painter_at(rect);
 
-        vertical_gradient(
-            &p,
-            rect,
-            Color32::from_rgb(13, 19, 27),
-            Color32::from_rgb(8, 12, 17),
-        );
-        radial_glow(
-            &p,
-            Pos2::new(rect.max.x - 40.0, rect.min.y + 16.0),
-            280.0,
-            SUCCESS,
-            10,
-        );
+        p.rect_filled(rect, 0.0, BG1);
 
-        let left = rect.min.x + 28.0;
-        let right = rect.max.x - 28.0;
-        let top = rect.min.y + 22.0;
+        let left = rect.min.x + 32.0;
+        let right = rect.max.x - 32.0;
+        let top = rect.min.y + 28.0;
 
-        brand_mark(
-            &p,
-            Rect::from_min_size(Pos2::new(left, top), Vec2::splat(32.0)),
-            true,
-        );
         p.text(
-            Pos2::new(left + 42.0, top + 6.0),
+            Pos2::new(left, top),
             Align2::LEFT_TOP,
-            "RustShot",
-            font_bold(18.0),
+            "Select Window",
+            font_semibold(24.0),
             TEXT,
         );
         p.text(
-            Pos2::new(left + 43.0, top + 28.0),
+            Pos2::new(left, top + 32.0),
             Align2::LEFT_TOP,
-            "SELECT WINDOW",
-            font_mono(9.5),
+            "Live window thumbnails · Covered or minimized windows stay selectable",
+            font_regular(12.5),
             MUTED,
         );
 
-        p.text(
-            Pos2::new(left, top + 58.0),
-            Align2::LEFT_TOP,
-            "Which window should we capture?",
-            font_bold(22.0),
-            TEXT,
+        let shadow_pill =
+            Rect::from_min_size(Pos2::new(right - 188.0, top + 6.0), Vec2::new(188.0, 32.0));
+        p.rect_filled(shadow_pill, CornerRadius::same(16), CARD);
+        p.rect_stroke(
+            shadow_pill,
+            CornerRadius::same(16),
+            Stroke::new(1.0, BORDER),
+            StrokeKind::Inside,
         );
         p.text(
-            Pos2::new(left, top + 88.0),
-            Align2::LEFT_TOP,
-            "Click a window thumbnail. A covered window can be captured without bringing it forward.",
-            font_regular(13.0),
+            shadow_pill.center(),
+            Align2::CENTER_CENTER,
+            "No compositor shadow",
+            font_medium(12.0),
             MUTED,
         );
 
-        let filter_rect =
-            Rect::from_min_size(Pos2::new(left, top + 118.0), Vec2::new(right - left, 36.0));
-        ui.put(
+        let filter_rect = Rect::from_min_size(
+            Pos2::new(shadow_pill.min.x - 16.0 - 320.0, top + 6.0),
+            Vec2::new(320.0, 32.0),
+        );
+        p.rect_filled(filter_rect, CornerRadius::same(16), CARD);
+        p.rect_stroke(
             filter_rect,
+            CornerRadius::same(16),
+            Stroke::new(1.0, BORDER),
+            StrokeKind::Inside,
+        );
+        ui.put(
+            filter_rect.shrink2(Vec2::new(12.0, 4.0)),
             egui::TextEdit::singleline(&mut self.filter)
-                .hint_text("Filter by title or app")
-                .font(font_regular(13.5))
+                .hint_text("Filter by title or app...")
+                .font(font_regular(13.0))
                 .text_color(TEXT)
-                .desired_width(filter_rect.width()),
+                .frame(egui::Frame::NONE)
+                .desired_width(filter_rect.width() - 24.0),
         );
 
         let grid_rect = Rect::from_min_max(
-            Pos2::new(left, top + 166.0),
-            Pos2::new(right, rect.max.y - 58.0),
-        );
-        p.rect_filled(grid_rect, CornerRadius::same(14), CARD);
-        p.rect_stroke(
-            grid_rect,
-            CornerRadius::same(14),
-            Stroke::new(1.0, BORDER_SOFT),
-            StrokeKind::Inside,
+            Pos2::new(left, top + 72.0),
+            Pos2::new(right, rect.max.y - 52.0),
         );
 
         if let Some(error) = &self.load_error {
@@ -462,15 +450,15 @@ impl WindowPickerApp {
                         .max_rect(grid_rect.shrink(12.0))
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
-                let gap = 12.0;
-                let min_card_w = 220.0;
+                let gap = 16.0;
+                let min_card_w = 240.0;
                 let avail = child.available_width();
-                let columns = (((avail + gap) / (min_card_w + gap)).floor() as usize).max(1);
+                let columns = (((avail + gap) / (min_card_w + gap)).floor() as usize).clamp(1, 3);
                 self.columns = columns;
                 let card_w = ((avail - gap * (columns.saturating_sub(1) as f32)) / columns as f32)
-                    .max(160.0);
-                let thumb_h = 132.0;
-                let card_h = thumb_h + 58.0;
+                    .max(180.0);
+                let thumb_h = 148.0;
+                let card_h = thumb_h + 72.0;
 
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -494,14 +482,21 @@ impl WindowPickerApp {
         }
 
         let footer = if self.thumbs_pending > 0 {
-            "Click a window   ·   Enter  capture   ·   Esc  cancel   ·   loading previews…"
+            "Click a window   ·   Enter capture   ·   Esc cancel   ·   loading previews…"
         } else {
-            "Click a window   ·   Enter  capture   ·   Esc  cancel"
+            "Click a window   ·   Enter capture   ·   Esc cancel"
         };
         p.text(
-            Pos2::new(left, rect.max.y - 28.0),
+            Pos2::new(left, rect.max.y - 26.0),
             Align2::LEFT_CENTER,
             footer,
+            font_regular(12.0),
+            MUTED,
+        );
+        p.text(
+            Pos2::new(right, rect.max.y - 26.0),
+            Align2::RIGHT_CENTER,
+            "Local only · Window captures exclude compositor shadow",
             font_regular(12.0),
             MUTED,
         );
@@ -563,34 +558,45 @@ impl WindowPickerApp {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
             self.selected = index;
         }
-        let fill = if selected {
-            alpha(SUCCESS, 28)
-        } else if resp.hovered() {
+        let fill = if selected || resp.hovered() {
             BG3
         } else {
-            BG2
+            CARD
         };
-        ui.painter().rect_filled(card, CornerRadius::same(12), fill);
+        ui.painter().rect_filled(card, CornerRadius::same(16), fill);
         ui.painter().rect_stroke(
             card,
-            CornerRadius::same(12),
+            CornerRadius::same(16),
             Stroke::new(
-                if selected { 1.4 } else { 1.0 },
-                if selected {
-                    alpha(SUCCESS, 190)
-                } else {
-                    BORDER_SOFT
-                },
+                if selected { 2.0 } else { 1.0 },
+                if selected { CYAN } else { BORDER },
             ),
             StrokeKind::Inside,
         );
 
+        ui.painter().text(
+            Pos2::new(card.min.x + 14.0, card.min.y + 16.0),
+            Align2::LEFT_CENTER,
+            ellipsize(&window.title, 26),
+            font_semibold(13.0),
+            TEXT,
+        );
+        if window.width > 0 && window.height > 0 {
+            ui.painter().text(
+                Pos2::new(card.max.x - 14.0, card.min.y + 16.0),
+                Align2::RIGHT_CENTER,
+                format!("{}×{}", window.width, window.height),
+                font_mono(11.0),
+                MUTED,
+            );
+        }
+
         let thumb_rect = Rect::from_min_size(
-            Pos2::new(card.min.x + 8.0, card.min.y + 8.0),
-            Vec2::new(card_w - 16.0, thumb_h - 8.0),
+            Pos2::new(card.min.x + 12.0, card.min.y + 32.0),
+            Vec2::new(card_w - 24.0, thumb_h - 8.0),
         );
         ui.painter()
-            .rect_filled(thumb_rect, CornerRadius::same(8), BG0);
+            .rect_filled(thumb_rect, CornerRadius::same(10), BG0);
 
         if let Some(texture) = self.texture_for(ctx, &window.handle) {
             let size = texture.resolution_vec2();
@@ -635,18 +641,27 @@ impl WindowPickerApp {
         }
 
         ui.painter().text(
-            Pos2::new(card.min.x + 12.0, card.min.y + thumb_h + 10.0),
-            Align2::LEFT_TOP,
-            ellipsize(&window.title, 28),
-            font_semibold(13.0),
-            TEXT,
-        );
-        ui.painter().text(
-            Pos2::new(card.min.x + 12.0, card.min.y + thumb_h + 30.0),
-            Align2::LEFT_TOP,
-            ellipsize(&window.detail(), 34),
+            Pos2::new(card.min.x + 14.0, card.max.y - 18.0),
+            Align2::LEFT_CENTER,
+            if selected {
+                "Active selection".to_owned()
+            } else {
+                ellipsize(&window.detail(), 28)
+            },
             font_regular(11.5),
-            MUTED,
+            if selected { CYAN } else { MUTED },
+        );
+        let status = if window.minimized {
+            "Minimised"
+        } else {
+            "Visible"
+        };
+        ui.painter().text(
+            Pos2::new(card.max.x - 14.0, card.max.y - 18.0),
+            Align2::RIGHT_CENTER,
+            if selected { "Enter" } else { status },
+            font_medium(11.5),
+            if selected { CYAN } else { MUTED },
         );
 
         if resp.clicked() {
@@ -658,7 +673,7 @@ impl WindowPickerApp {
 impl eframe::App for WindowPickerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG0))
+            .frame(egui::Frame::new().fill(BG1))
             .show(ui, |ui| {
                 self.draw_ui(ui);
             });
@@ -713,8 +728,8 @@ pub fn run(opts: WindowPickerOptions) -> Result<Option<WindowChoice>, String> {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustShot — Select Window")
             .with_app_id("rustshot-windows")
-            .with_inner_size([1080.0, 760.0])
-            .with_min_inner_size([860.0, 620.0])
+            .with_inner_size([1240.0, 800.0])
+            .with_min_inner_size([980.0, 680.0])
             .with_icon(theme::app_icon()),
         centered: true,
         ..Default::default()

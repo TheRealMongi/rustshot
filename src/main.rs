@@ -6,7 +6,7 @@
 //!   * `--overlay <shot> <result> [--auto-rect x,y,w,h] [--auto-hold-ms N]`
 //!   * `--windows <choice-file> [--auto-window <handle>]`: window picker stage
 //!   * `--preview <image> [--source full|region|window] [--resolution highres|720p|480p] [--auto-save <path>] [--auto-exit-ms N]`
-//!     Review, crop, highlight with circle or box marks, resize, and save.
+//!     Review, crop, highlight with circle or box marks, add movable and resizable text, resize, and save.
 //!   * `--error <message> [--hint <hint>]`: error window with retry
 //!   * `--capture [--output <png>]`: test full-desktop capture
 //!   * `--export-icon <png>`: write the app icon
@@ -21,6 +21,7 @@ mod chrome;
 mod crop;
 mod decor;
 mod filemanager;
+mod label;
 mod launcher;
 mod message;
 mod overlay;

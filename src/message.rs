@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egui::{Align2, Color32, CornerRadius, Key, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, CornerRadius, Key, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::theme;
 use crate::theme::*;
@@ -23,26 +23,7 @@ impl MessageApp {
         let rect = ui.max_rect().expand(2.0);
         let p = ui.painter_at(rect);
 
-        vertical_gradient(
-            &p,
-            rect,
-            Color32::from_rgb(13, 19, 27),
-            Color32::from_rgb(8, 12, 17),
-        );
-        radial_glow(
-            &p,
-            Pos2::new(rect.max.x - 30.0, rect.min.y + 10.0),
-            300.0,
-            DANGER,
-            10,
-        );
-        radial_glow(
-            &p,
-            Pos2::new(rect.min.x + 40.0, rect.max.y - 10.0),
-            260.0,
-            ACCENT,
-            8,
-        );
+        p.rect_filled(rect, 0.0, BG1);
 
         let left = rect.min.x + 28.0;
         let right = rect.max.x - 28.0;
@@ -164,7 +145,7 @@ impl eframe::App for MessageApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let mut code = None;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG0))
+            .frame(egui::Frame::new().fill(BG1))
             .show(ui, |ui| {
                 code = self.draw_ui(ui);
             });
@@ -224,19 +205,7 @@ impl CapturingApp {
 
         let rect = ui.max_rect().expand(2.0);
         let p = ui.painter_at(rect);
-        vertical_gradient(
-            &p,
-            rect,
-            Color32::from_rgb(13, 19, 27),
-            Color32::from_rgb(8, 12, 17),
-        );
-        radial_glow(
-            &p,
-            Pos2::new(rect.max.x - 24.0, rect.min.y + 8.0),
-            220.0,
-            ACCENT,
-            8,
-        );
+        p.rect_filled(rect, 0.0, BG1);
 
         let left = rect.min.x + 24.0;
         let top = rect.min.y + 20.0;
@@ -296,7 +265,7 @@ impl eframe::App for CapturingApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG0))
+            .frame(egui::Frame::new().fill(BG1))
             .show(ui, |ui| {
                 self.draw_ui(ui);
             });

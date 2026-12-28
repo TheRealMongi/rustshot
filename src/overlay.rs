@@ -806,7 +806,7 @@ impl eframe::App for OverlayApp {
         p.rect_filled(
             pill,
             CornerRadius::same(19),
-            Color32::from_rgba_unmultiplied(11, 16, 23, 236),
+            Color32::from_rgba_unmultiplied(17, 19, 24, 236),
         );
         p.rect_stroke(
             pill,
@@ -886,7 +886,7 @@ impl eframe::App for OverlayApp {
             p.rect_filled(
                 pr,
                 CornerRadius::same(15),
-                Color32::from_rgba_unmultiplied(11, 16, 23, 208),
+                Color32::from_rgba_unmultiplied(17, 19, 24, 208),
             );
             p.rect_stroke(
                 pr,
@@ -971,19 +971,19 @@ impl eframe::App for OverlayApp {
                 let selected = self.aspect == *lock;
                 let hovered = hovered_aspect == Some(*lock);
                 let (fill, border, fg) = if selected {
-                    (alpha(ACCENT, 44), alpha(ACCENT, 210), ACCENT_HOT)
+                    choice_colors(true, hovered)
                 } else if hovered {
                     (alpha(Color32::WHITE, 12), alpha(Color32::WHITE, 45), TEXT)
                 } else {
                     (Color32::TRANSPARENT, Color32::TRANSPARENT, MUTED)
                 };
                 if fill != Color32::TRANSPARENT {
-                    p.rect_filled(*chip, CornerRadius::same(7), fill);
+                    p.rect_filled(*chip, CornerRadius::same(pill_radius(chip.height())), fill);
                 }
                 if border != Color32::TRANSPARENT {
                     p.rect_stroke(
                         *chip,
-                        CornerRadius::same(7),
+                        CornerRadius::same(pill_radius(chip.height())),
                         Stroke::new(1.0, border),
                         StrokeKind::Inside,
                     );
