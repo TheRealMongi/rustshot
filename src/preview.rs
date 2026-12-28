@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{
-    epaint::Mesh, Align2, Color32, ColorImage, CornerRadius, CursorIcon, Key, Layout, Margin, Pos2,
-    Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder,
-    Vec2,
+    epaint::Mesh,
+    text::{CCursor, CCursorRange},
+    Align2, Color32, ColorImage, CornerRadius, CursorIcon, Key, Layout, Margin, Pos2, Rect,
+    ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2,
 };
 use image::RgbaImage;
 
@@ -126,6 +127,13 @@ enum Action {
     NewCapture,
     BrowseFolder,
     Close,
+    DiscardNewCapture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiscardIntent {
+    Close,
+    NewCapture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,6 +435,7 @@ pub struct PreviewApp {
     height_text: String,
     aspect_locked: bool,
     decor: Decor,
+    sliders: SliderState,
     style_open: bool,
     shadow_open: bool,
     browser_open: bool,
@@ -448,6 +457,7 @@ pub struct PreviewApp {
     auto_code: i32,
     started: Instant,
     show_help: bool,
+    discard_intent: DiscardIntent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,9 +466,45 @@ enum SizeField {
     Height,
 }
 
-/// Ask before New capture discards an image that has not been saved or copied.
-fn needs_discard_confirm(kept_capture: bool, confirming: bool) -> bool {
-    !kept_capture && !confirming
+struct SliderEdit {
+    id: &'static str,
+    edit_id: egui::Id,
+    text: String,
+    focus_pending: bool,
+}
+
+#[derive(Default)]
+struct SliderState {
+    edit: Option<SliderEdit>,
+    /// Values from an edit that was committed by clicking directly into a
+    /// different numeric field. Applied the next time that slider is drawn.
+    pending_commits: Vec<(&'static str, String)>,
+}
+
+impl SliderState {
+    fn is_editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    fn cancel(&mut self, ctx: &egui::Context) {
+        if let Some(edit) = self.edit.take() {
+            ctx.memory_mut(|mem| mem.surrender_focus(edit.edit_id));
+        }
+        ctx.request_repaint();
+    }
+}
+
+fn parse_slider_value(text: &str, current: u32, max: u32) -> u32 {
+    text.trim()
+        .parse::<u32>()
+        .map(|value| value.min(max))
+        .unwrap_or(current)
+}
+
+/// Ask before closing or starting a new capture discards an image that has not
+/// been saved or copied.
+fn needs_discard_confirm(kept_capture: bool) -> bool {
+    !kept_capture
 }
 
 fn clamp_to_crop(pos: Pos2, crop: CropRect) -> (f32, f32) {
@@ -682,21 +728,23 @@ enum EscapeAction {
     ClosePreview,
 }
 
-/// Escape closes help or a prompt first. A later Escape follows the close rule.
+/// Escape closes help or a prompt first. The discard dialog is dismissed, not confirmed.
 fn escape_action(show_help: bool, status: &Status, kept_capture: bool) -> EscapeAction {
+    if matches!(status, Status::ConfirmDiscard) {
+        return EscapeAction::DismissPrompt;
+    }
     if show_help {
         return EscapeAction::CloseHelp;
     }
     match status {
         Status::ConfirmOverwrite { .. } | Status::Error(_) => EscapeAction::DismissPrompt,
-        Status::ConfirmDiscard => EscapeAction::ClosePreview,
-        _ if needs_discard_confirm(kept_capture, false) => EscapeAction::AskDiscard,
+        _ if needs_discard_confirm(kept_capture) => EscapeAction::AskDiscard,
         _ => EscapeAction::ClosePreview,
     }
 }
 
-fn close_request_asks(kept_capture: bool, confirming_discard: bool, finishing: bool) -> bool {
-    !finishing && needs_discard_confirm(kept_capture, confirming_discard)
+fn close_request_asks(kept_capture: bool, finishing: bool) -> bool {
+    !finishing && needs_discard_confirm(kept_capture)
 }
 
 impl PreviewApp {
@@ -1366,11 +1414,23 @@ impl PreviewApp {
         ctx.request_repaint();
     }
 
-    fn on_new_capture(&mut self, ctx: &egui::Context) {
-        let confirming = matches!(self.status, Status::ConfirmDiscard);
-        if needs_discard_confirm(self.kept_capture, confirming) {
-            self.status = Status::ConfirmDiscard;
+    fn ask_discard(&mut self, ctx: &egui::Context, intent: DiscardIntent) {
+        self.show_help = false;
+        self.discard_intent = intent;
+        self.status = Status::ConfirmDiscard;
+        ctx.request_repaint();
+    }
+
+    fn dismiss_discard(&mut self, ctx: &egui::Context) {
+        if matches!(self.status, Status::ConfirmDiscard) {
+            self.status = Status::None;
             ctx.request_repaint();
+        }
+    }
+
+    fn on_new_capture(&mut self, ctx: &egui::Context) {
+        if needs_discard_confirm(self.kept_capture) {
+            self.ask_discard(ctx, DiscardIntent::NewCapture);
             return;
         }
         self.finish(ctx, 20);
@@ -1378,15 +1438,10 @@ impl PreviewApp {
 
     fn intercept_close(&mut self, ctx: &egui::Context) {
         let finishing = self.code.lock().ok().and_then(|code| *code).is_some();
-        let confirming_discard = matches!(self.status, Status::ConfirmDiscard);
         let requested = ctx.input(|i| i.viewport().close_requested());
-        if requested {
-            let asks = close_request_asks(self.kept_capture, confirming_discard, finishing);
-            if asks {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.status = Status::ConfirmDiscard;
-                ctx.request_repaint();
-            }
+        if requested && close_request_asks(self.kept_capture, finishing) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_discard(ctx, DiscardIntent::Close);
         }
     }
 
@@ -1398,6 +1453,7 @@ impl PreviewApp {
             Action::BrowseFolder => self.on_browse_folder(ctx),
             Action::NewCapture => self.on_new_capture(ctx),
             Action::Close => self.finish(ctx, 0),
+            Action::DiscardNewCapture => self.finish(ctx, 20),
         }
     }
 
@@ -1465,7 +1521,7 @@ impl PreviewApp {
                 WARN,
                 "Capture not saved",
                 Color32::from_rgb(255, 222, 150),
-                "Press Esc, close, or New capture again to discard this image.".to_owned(),
+                "Confirm in the dialog to discard this image, or keep editing.".to_owned(),
             ),
         };
 
@@ -1791,6 +1847,7 @@ impl PreviewApp {
     }
 
     /// Compact labelled slider: label + value on top, track and knob below.
+    /// Clicking the value turns it into an inline numeric field.
     fn decor_slider(
         ui: &mut Ui,
         p: &egui::Painter,
@@ -1800,10 +1857,144 @@ impl PreviewApp {
         label: &'static str,
         value: &mut u32,
         max: u32,
-        suffix: &str,
+        suffix: &'static str,
         tip: &str,
+        sliders: &mut SliderState,
     ) {
-        let resp = ui.interact(rect, ui.scope_id().with(id_salt), Sense::click_and_drag());
+        if let Some(index) = sliders
+            .pending_commits
+            .iter()
+            .position(|(id, _)| *id == id_salt)
+        {
+            let (_, text) = sliders.pending_commits.remove(index);
+            *value = parse_slider_value(&text, *value, max);
+        }
+        let top_cy = rect.min.y + 7.0;
+        let shown = format!("{value}{suffix}");
+        let value_w = p
+            .layout_no_wrap(shown.clone(), font_mono(9.0), TEXT)
+            .size()
+            .x
+            .max(30.0);
+        let value_rect = Rect::from_min_max(
+            Pos2::new(rect.max.x - value_w - 8.0, rect.min.y),
+            Pos2::new(rect.max.x + 2.0, rect.min.y + 18.0),
+        );
+        let slider_rect = Rect::from_min_max(
+            Pos2::new(rect.min.x, rect.min.y + 18.0),
+            Pos2::new(rect.max.x, rect.max.y),
+        );
+        let resp = ui.interact(
+            slider_rect,
+            ui.scope_id().with(id_salt),
+            Sense::click_and_drag(),
+        );
+        let editing = sliders.edit.as_ref().is_some_and(|e| e.id == id_salt);
+        let value_resp = if editing {
+            None
+        } else {
+            let resp = ui.interact(
+                value_rect,
+                ui.scope_id().with((id_salt, "value_hit")),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::Text);
+            }
+            if resp.clicked() {
+                if let Some(prev) = sliders.edit.take() {
+                    ctx.memory_mut(|mem| mem.surrender_focus(prev.edit_id));
+                    if prev.id != id_salt {
+                        sliders.pending_commits.push((prev.id, prev.text));
+                    }
+                }
+                let edit_id = ui.scope_id().with((id_salt, "value_edit"));
+                sliders.edit = Some(SliderEdit {
+                    id: id_salt,
+                    edit_id,
+                    text: value.to_string(),
+                    focus_pending: true,
+                });
+                ctx.request_repaint();
+            }
+            Some(resp)
+        };
+
+        let mut commit_value: Option<u32> = None;
+        if editing {
+            let current = *value;
+            let ed = sliders.edit.as_mut().expect("editing slider has state");
+            let edit_id = ed.edit_id;
+            let field_w = (p
+                .layout_no_wrap(format!("{max}{suffix}"), font_mono(10.0), TEXT)
+                .size()
+                .x
+                .max(30.0)
+                + 20.0)
+                .min(rect.width().max(40.0) - 4.0);
+            let field_rect = Rect::from_min_max(
+                Pos2::new(rect.max.x - field_w, rect.min.y - 1.0),
+                Pos2::new(rect.max.x + 1.0, rect.min.y + 19.0),
+            );
+            if ed.focus_pending {
+                ui.memory_mut(|mem| mem.request_focus(edit_id));
+                let mut state = egui::TextEdit::load_state(ctx, edit_id).unwrap_or_default();
+                let end = CCursor::new(ed.text.chars().count());
+                state
+                    .cursor
+                    .set_char_range(Some(CCursorRange::two(CCursor::new(0), end)));
+                state.store(ctx, edit_id);
+                ed.focus_pending = false;
+            }
+            p.rect_filled(field_rect, CornerRadius::same(5), BG0);
+            let mut child = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(field_rect)
+                    .id_salt((id_salt, "value_edit_ui"))
+                    .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+            );
+            child.set_clip_rect(field_rect.intersect(ui.clip_rect()));
+            child.spacing_mut().interact_size = field_rect.size();
+            child.spacing_mut().button_padding = Vec2::new(4.0, 0.0);
+            let te = egui::TextEdit::singleline(&mut ed.text)
+                .id(edit_id)
+                .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(4, 0)))
+                .font(font_mono(10.0))
+                .text_color(TEXT)
+                .desired_width(field_rect.width())
+                .min_size(field_rect.size())
+                .char_limit(5)
+                .clip_text(true)
+                .align(Align2::RIGHT_CENTER)
+                .suffix(suffix);
+            let edit_resp = child.add(te);
+            let border = if edit_resp.has_focus() {
+                ACCENT
+            } else if edit_resp.hovered() {
+                alpha(ACCENT, 150)
+            } else {
+                BORDER_SOFT
+            };
+            p.rect_stroke(
+                field_rect,
+                CornerRadius::same(5),
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+            if edit_resp.changed() {
+                ed.text.retain(|c| c.is_ascii_digit());
+            }
+            let enter = edit_resp.has_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
+            if edit_resp.lost_focus() || enter {
+                commit_value = Some(parse_slider_value(&ed.text, current, max));
+            }
+        }
+        if let Some(new_value) = commit_value {
+            *value = new_value;
+            sliders.edit = None;
+            ctx.request_repaint();
+        }
+
         if resp.hovered() || resp.dragged() {
             ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
@@ -1823,7 +2014,6 @@ impl PreviewApp {
             }
         }
         let active = resp.hovered() || resp.dragged();
-        let top_cy = rect.min.y + 7.0;
         p.text(
             Pos2::new(rect.min.x, top_cy),
             Align2::LEFT_CENTER,
@@ -1831,13 +2021,24 @@ impl PreviewApp {
             font_mono(8.0),
             MUTED,
         );
-        p.text(
-            Pos2::new(rect.max.x, top_cy),
-            Align2::RIGHT_CENTER,
-            format!("{value}{suffix}"),
-            font_mono(9.0),
-            if active || *value > 0 { TEXT } else { MUTED },
-        );
+        if !editing {
+            let value_hover = value_resp.as_ref().is_some_and(|r| r.hovered());
+            p.text(
+                Pos2::new(rect.max.x, top_cy),
+                Align2::RIGHT_CENTER,
+                format!("{value}{suffix}"),
+                font_mono(9.0),
+                if value_hover || active || *value > 0 {
+                    if value_hover {
+                        ACCENT_HOT
+                    } else {
+                        TEXT
+                    }
+                } else {
+                    MUTED
+                },
+            );
+        }
         p.rect_filled(track, CornerRadius::same(2), BG0);
         let fraction = if max == 0 {
             0.0
@@ -1866,7 +2067,10 @@ impl PreviewApp {
             },
         );
         Self::mark_focus(&resp, p, rect, 8);
-        let _ = resp.on_hover_text(tip);
+        if let Some(value_resp) = value_resp {
+            let _ = value_resp.on_hover_text("Click to type an exact value");
+        }
+        let _ = resp.on_hover_text(format!("{tip}\nClick the value to type a number."));
     }
 
     fn draw_highlight_panel(
@@ -2012,6 +2216,7 @@ impl PreviewApp {
             MAX_THICKNESS,
             "px",
             "Stroke thickness for the selected highlight, or every mark if none is selected",
+            &mut self.sliders,
         );
         Self::decor_slider(
             ui,
@@ -2027,6 +2232,7 @@ impl PreviewApp {
             MAX_OPACITY,
             "%",
             "Stroke opacity for new highlight marks",
+            &mut self.sliders,
         );
         thickness = thickness.clamp(MIN_THICKNESS, MAX_THICKNESS);
         opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
@@ -2513,6 +2719,7 @@ impl PreviewApp {
             MAX_PAD,
             "px",
             "Background padding around the bordered card (pixels per side, beyond shadow room)",
+            &mut self.sliders,
         );
         Self::decor_slider(
             ui,
@@ -2525,6 +2732,7 @@ impl PreviewApp {
             MAX_RADIUS,
             "px",
             "Round the screenshot corners",
+            &mut self.sliders,
         );
         Self::decor_slider(
             ui,
@@ -2537,6 +2745,7 @@ impl PreviewApp {
             MAX_BORDER,
             "px",
             "Border thickness around the screenshot",
+            &mut self.sliders,
         );
 
         // Border colour row: colour presets, no-border option, custom picker.
@@ -2728,6 +2937,7 @@ impl PreviewApp {
                 MAX_SHADOW_SIZE,
                 "px",
                 "Shadow softness and spread around the screenshot (falloff pixels)",
+                &mut self.sliders,
             );
             Self::decor_slider(
                 ui,
@@ -2740,6 +2950,7 @@ impl PreviewApp {
                 MAX_SHADOW_DEPTH,
                 "px",
                 "How far the shadow is offset from the screenshot",
+                &mut self.sliders,
             );
             Self::decor_slider(
                 ui,
@@ -2752,6 +2963,7 @@ impl PreviewApp {
                 MAX_SHADOW_ANGLE,
                 "°",
                 "Direction the shadow is cast: 0° right · 90° down · 180° left · 270° up",
+                &mut self.sliders,
             );
             Self::decor_slider(
                 ui,
@@ -2764,6 +2976,7 @@ impl PreviewApp {
                 MAX_SHADOW_OPACITY,
                 "%",
                 "Shadow opacity",
+                &mut self.sliders,
             );
 
             // Shadow colour row.
@@ -4740,6 +4953,7 @@ impl PreviewApp {
             LABEL_MAX_SIZE,
             "px",
             "Type size for the selected caption",
+            &mut self.sliders,
         );
         Self::decor_slider(
             ui,
@@ -4755,6 +4969,7 @@ impl PreviewApp {
             LABEL_MAX_OPACITY,
             "%",
             "Opacity for the selected caption",
+            &mut self.sliders,
         );
         size = size.clamp(LABEL_MIN_SIZE, LABEL_MAX_SIZE);
         opacity = opacity.clamp(LABEL_MIN_OPACITY, LABEL_MAX_OPACITY);
@@ -4931,6 +5146,7 @@ impl PreviewApp {
             LABEL_MAX_PLATE_OPACITY,
             "%",
             "Plate opacity for the selected caption. Zero leaves the plate transparent",
+            &mut self.sliders,
         );
         plate_opacity = plate_opacity.clamp(LABEL_MIN_PLATE_OPACITY, LABEL_MAX_PLATE_OPACITY);
         let current_style = self
@@ -5227,7 +5443,7 @@ impl PreviewApp {
         let mut action: Option<Action> = None;
 
         // Context menu / paste not needed; keep keyboard shortcuts out of text edits for Ctrl+C only.
-        let editing = ctx.text_edit_focused();
+        let editing = ctx.text_edit_focused() || self.sliders.is_editing();
         let (ctrl, key_s, key_shift, key_c, key_n, key_z, key_esc, key_h, key_delete) =
             ctx.input(|i| {
                 (
@@ -5242,7 +5458,13 @@ impl PreviewApp {
                     i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
                 )
             });
-        if key_h && !editing && !ctrl {
+        if key_esc && self.sliders.is_editing() {
+            self.sliders.cancel(&ctx);
+        } else if matches!(self.status, Status::ConfirmDiscard) {
+            if key_esc {
+                self.dismiss_discard(&ctx);
+            }
+        } else if key_h && !editing && !ctrl {
             self.show_help = !self.show_help;
             ctx.request_repaint();
         } else if ctrl && key_s {
@@ -5270,8 +5492,7 @@ impl PreviewApp {
                     ctx.request_repaint();
                 }
                 EscapeAction::AskDiscard => {
-                    self.status = Status::ConfirmDiscard;
-                    ctx.request_repaint();
+                    self.ask_discard(&ctx, DiscardIntent::Close);
                 }
                 EscapeAction::ClosePreview => {
                     action = Some(Action::Close);
@@ -5894,7 +6115,111 @@ impl PreviewApp {
             crate::launcher::draw_help_panel(&p, rect);
         }
 
+        if matches!(self.status, Status::ConfirmDiscard) {
+            if let Some(dialog_action) = self.draw_discard_dialog(ui, &p, rect) {
+                action = Some(dialog_action);
+            }
+        }
+
         action
+    }
+
+    fn draw_discard_dialog(
+        &mut self,
+        ui: &mut Ui,
+        p: &egui::Painter,
+        screen: Rect,
+    ) -> Option<Action> {
+        p.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(4, 7, 12, 196));
+        let panel_w = 440.0_f32.min(screen.width() - 48.0);
+        let panel_h = 208.0_f32.min(screen.height() - 40.0);
+        let panel = Rect::from_center_size(screen.center(), Vec2::new(panel_w, panel_h));
+        let shield = ui.interact(
+            screen,
+            ui.scope_id().with("preview_discard_shield"),
+            Sense::click(),
+        );
+        card(p, panel, 16, CARD, BORDER);
+
+        let tile = Rect::from_min_size(
+            Pos2::new(panel.min.x + 22.0, panel.min.y + 22.0),
+            Vec2::splat(40.0),
+        );
+        p.rect_filled(tile, CornerRadius::same(12), alpha(WARN, 28));
+        p.rect_stroke(
+            tile,
+            CornerRadius::same(12),
+            Stroke::new(1.0, alpha(WARN, 90)),
+            StrokeKind::Inside,
+        );
+        icon(p, Icon::Alert, tile.shrink(10.0), WARN, 1.9);
+
+        p.text(
+            Pos2::new(tile.max.x + 14.0, panel.min.y + 24.0),
+            Align2::LEFT_TOP,
+            "Discard this capture?",
+            font_bold(18.0),
+            TEXT,
+        );
+        let body = match self.discard_intent {
+            DiscardIntent::Close => {
+                "This screenshot has not been saved or copied. Discard it and close the preview?"
+            }
+            DiscardIntent::NewCapture => {
+                "This screenshot has not been saved or copied. Discard it and start a new capture?"
+            }
+        };
+        let body_galley = p.layout(
+            body.to_owned(),
+            font_regular(13.0),
+            MUTED,
+            panel.width() - 98.0,
+        );
+        p.galley(
+            Pos2::new(tile.max.x + 14.0, panel.min.y + 50.0),
+            body_galley,
+            MUTED,
+        );
+
+        let btn_h = 38.0;
+        let btn_gap = 10.0;
+        let btn_y = panel.max.y - 22.0 - btn_h;
+        let btn_w = ((panel.width() - 44.0 - btn_gap) * 0.5).max(120.0);
+        let keep_rect = Rect::from_min_size(
+            Pos2::new(panel.min.x + 22.0, btn_y),
+            Vec2::new(btn_w, btn_h),
+        );
+        let discard_rect = Rect::from_min_size(
+            Pos2::new(keep_rect.max.x + btn_gap, btn_y),
+            Vec2::new(btn_w, btn_h),
+        );
+        let keep = button(
+            ui,
+            keep_rect,
+            "discard_keep",
+            ButtonSpec::secondary("Keep editing", None).centered(),
+        );
+        let discard = button(
+            ui,
+            discard_rect,
+            "discard_confirm",
+            ButtonSpec::primary("Discard", None).centered(),
+        );
+
+        if discard.clicked() {
+            return Some(match self.discard_intent {
+                DiscardIntent::Close => Action::Close,
+                DiscardIntent::NewCapture => Action::DiscardNewCapture,
+            });
+        }
+        let backdrop = shield.clicked()
+            && ui
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|pos| !panel.contains(pos));
+        if keep.clicked() || backdrop {
+            self.dismiss_discard(ui.ctx());
+        }
+        None
     }
 
     /// Scrollable sidebar: output size, highlight, and collapsed decoration rows.
@@ -6269,16 +6594,11 @@ impl PreviewApp {
 
         let new_h = if compact { 34.0 } else { 38.0 };
         let new_rect = Rect::from_min_size(Pos2::new(inner_x, y), Vec2::new(inner_w, new_h));
-        let discard_label = if matches!(self.status, Status::ConfirmDiscard) {
-            "Click again to discard"
-        } else {
-            "New capture"
-        };
         if button(
             ui,
             new_rect,
             "new_capture",
-            ButtonSpec::ghost(discard_label, Some(Icon::Refresh)).shortcut("Ctrl+N"),
+            ButtonSpec::ghost("New capture", Some(Icon::Refresh)).shortcut("Ctrl+N"),
         )
         .clicked()
         {
@@ -6523,6 +6843,7 @@ pub fn run(opts: PreviewOptions) -> Result<i32, String> {
                 height_text: out_h.to_string(),
                 aspect_locked: true,
                 decor: Decor::default(),
+                sliders: SliderState::default(),
                 style_open: false,
                 shadow_open: false,
                 browser_open: false,
@@ -6543,6 +6864,7 @@ pub fn run(opts: PreviewOptions) -> Result<i32, String> {
                 auto_code: 0,
                 started: Instant::now(),
                 show_help: false,
+                discard_intent: DiscardIntent::Close,
             }))
         }),
     )
@@ -6575,10 +6897,18 @@ mod tests {
     }
 
     #[test]
-    fn discard_confirm_asks_until_the_capture_is_kept_or_confirmed() {
-        assert!(needs_discard_confirm(false, false));
-        assert!(!needs_discard_confirm(true, false));
-        assert!(!needs_discard_confirm(false, true));
+    fn discard_confirm_asks_until_the_capture_is_kept() {
+        assert!(needs_discard_confirm(false));
+        assert!(!needs_discard_confirm(true));
+    }
+
+    #[test]
+    fn slider_typed_values_clamp_and_keep_current_on_invalid_input() {
+        assert_eq!(parse_slider_value("42", 10, 100), 42);
+        assert_eq!(parse_slider_value(" 7 ", 10, 100), 7);
+        assert_eq!(parse_slider_value("250", 10, 100), 100);
+        assert_eq!(parse_slider_value("", 10, 100), 10);
+        assert_eq!(parse_slider_value("abc", 10, 100), 10);
     }
 
     #[test]
@@ -6608,16 +6938,19 @@ mod tests {
         );
         assert_eq!(
             escape_action(false, &Status::ConfirmDiscard, false),
-            EscapeAction::ClosePreview
+            EscapeAction::DismissPrompt
+        );
+        assert_eq!(
+            escape_action(true, &Status::ConfirmDiscard, false),
+            EscapeAction::DismissPrompt
         );
         assert_eq!(
             escape_action(false, &Status::Copied, true),
             EscapeAction::ClosePreview
         );
-        assert!(close_request_asks(false, false, false));
-        assert!(!close_request_asks(false, true, false));
-        assert!(!close_request_asks(true, false, false));
-        assert!(!close_request_asks(false, false, true));
+        assert!(close_request_asks(false, false));
+        assert!(!close_request_asks(true, false));
+        assert!(!close_request_asks(false, true));
     }
 
     #[test]

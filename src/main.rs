@@ -751,8 +751,19 @@ fn run_child(exe: &Path, args: &[&str]) -> Option<i32> {
     }
 }
 
+fn session_root() -> PathBuf {
+    #[cfg(unix)]
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let path = PathBuf::from(dir);
+        if path.is_dir() {
+            return path;
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn session_dir_for(pid: u32) -> PathBuf {
-    std::env::temp_dir().join(format!("rustshot-{pid}"))
+    session_root().join(format!("rustshot-{pid}"))
 }
 
 fn pid_is_running(pid: u32) -> bool {
@@ -778,8 +789,18 @@ fn pid_is_running(pid: u32) -> bool {
 }
 
 fn cleanup_stale_session_dirs() {
+    let mut roots = vec![session_root()];
     let tmp = std::env::temp_dir();
-    let Ok(entries) = fs::read_dir(&tmp) else {
+    if !roots.contains(&tmp) {
+        roots.push(tmp);
+    }
+    for root in roots {
+        cleanup_stale_session_dirs_in(&root);
+    }
+}
+
+fn cleanup_stale_session_dirs_in(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
         return;
     };
     let self_pid = std::process::id();
@@ -887,7 +908,18 @@ fn cmd_supervisor() -> i32 {
     };
 
     loop {
-        let _ = ensure_private_session_dir(&base);
+        if let Err(e) = ensure_private_session_dir(&base) {
+            cleanup();
+            if spawn_error(
+                &exe,
+                &format!("Could not prepare the temporary session folder: {e}"),
+                capture::HINT_DISK,
+            ) == EXIT_ERROR_RETRY
+            {
+                continue;
+            }
+            return EXIT_OK;
+        }
         let _ = fs::remove_file(&choice_file);
         let _ = fs::remove_file(&window_file);
         let _ = fs::remove_file(&crop_path);

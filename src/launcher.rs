@@ -145,6 +145,7 @@ pub(crate) fn draw_help_panel(p: &egui::Painter, screen: Rect) {
         ("Ctrl+C", "Copy"),
     );
     y = help_line(p, left, y, "Ctrl+N", "New capture");
+    y = help_line(p, left, y, "Esc", "Close, or keep editing if asked");
     y = help_body(
         p,
         left,
