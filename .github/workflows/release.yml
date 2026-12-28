@@ -1,0 +1,153 @@
+name: Release
+
+# Runs only when a version tag is pushed, e.g. git tag v0.1.0 && git push --tags
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  # ── Linux — Debian package ──────────────────────────────────────────────────
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+
+      - name: Install build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libgl1-mesa-dev \
+            dpkg-dev \
+            fakeroot
+
+      - name: Build Debian package
+        run: ./packaging/build-deb.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/*.deb
+
+  # ── Windows — standalone .exe ───────────────────────────────────────────────
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+
+      - name: Build Windows executable
+        shell: bash
+        run: ./packaging/build-exe.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          # Upload both the plain rustshot.exe and the versioned copy.
+          path: |
+            dist/rustshot.exe
+            dist/rustshot-*-windows-*.exe
+
+  # ── macOS — binary tarball + .app bundle (arm64 + x86_64) ──────────────────
+  build-macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+
+      - name: Build macOS arm64 packages
+        run: RUSTSHOT_TARGET=aarch64-apple-darwin ./packaging/build-mac.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: |
+            dist/rustshot-*-macos-arm64.tar.gz
+            dist/RustShot-*-macos-arm64.app.tar.gz
+
+  build-macos-x86_64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+
+      - name: Add x86_64 target
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Build macOS x86_64 packages
+        run: RUSTSHOT_TARGET=x86_64-apple-darwin ./packaging/build-mac.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x86_64
+          path: |
+            dist/rustshot-*-macos-x86_64.tar.gz
+            dist/RustShot-*-macos-x86_64.app.tar.gz
+
+  # ── Publish GitHub Release ──────────────────────────────────────────────────
+  publish:
+    needs: [build-linux, build-windows, build-macos-arm64, build-macos-x86_64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # required to create a Release and upload assets
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts   # each artifact lands in artifacts/<name>/
+
+      - name: Collect release files
+        run: |
+          mkdir -p release-files
+          find artifacts -type f \( \
+            -name "*.deb" \
+            -o -name "*.exe" \
+            -o -name "*.tar.gz" \
+          \) -exec cp {} release-files/ \;
+          echo "Files to publish:"
+          ls -lh release-files/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          # Use the pushed tag (e.g. v0.1.0) as the release name.
+          name: RustShot ${{ github.ref_name }}
+          # Draft stays false so the release is public immediately.
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            ## Download
+
+            | Platform | File | Notes |
+            |---|---|---|
+            | **Linux** (Debian / Ubuntu) | `rustshot_*_amd64.deb` | `sudo apt install ./rustshot_*_amd64.deb` |
+            | **macOS** Apple Silicon | `rustshot-*-macos-arm64.tar.gz` | M1 / M2 / M3 / M4 |
+            | **macOS** Apple Silicon `.app` | `RustShot-*-macos-arm64.app.tar.gz` | Drag to /Applications |
+            | **macOS** Intel | `rustshot-*-macos-x86_64.tar.gz` | x86_64 |
+            | **macOS** Intel `.app` | `RustShot-*-macos-x86_64.app.tar.gz` | Drag to /Applications |
+            | **Windows** | `rustshot.exe` | Run directly — no install needed |
+
+            See the [README](https://github.com/${{ github.repository }}#get-the-app) for full installation instructions.
+          files: release-files/*
