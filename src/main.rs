@@ -1301,6 +1301,144 @@ mod tests {
         assert!(HELP.contains("--auto-save /tmp/out.png"));
     }
 
+    #[test]
+    fn readme_stays_in_sync_with_project() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let readme = fs::read_to_string(root.join("README.md")).expect("read README.md");
+        let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
+        let ci_yml =
+            fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+
+        let version = cargo_toml
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("version = \"")
+                    .and_then(|r| r.strip_suffix('"'))
+            })
+            .expect("Cargo.toml version");
+        let rust_version = cargo_toml
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("rust-version = \"")
+                    .and_then(|r| r.strip_suffix('"'))
+            })
+            .expect("Cargo.toml rust-version");
+
+        // Versioned example filenames and minimum Rust version.
+        for snippet in [
+            format!("rustshot_{version}_amd64.deb"),
+            format!("rustshot-{version}-macos-arm64.tar.gz"),
+            format!("RustShot-{version}-macos-arm64.app.tar.gz"),
+            format!("rustshot-{version}-windows-x86_64.exe"),
+            format!("| Rust + Cargo | {rust_version} |"),
+        ] {
+            assert!(
+                readme.contains(&snippet),
+                "README.md is missing `{snippet}`"
+            );
+        }
+
+        // Release artifact patterns from release.yml.
+        for pattern in [
+            "rustshot-*-macos-arm64.tar.gz",
+            "rustshot-*-macos-x86_64.tar.gz",
+            "RustShot-*-macos-arm64.app.tar.gz",
+            "RustShot-*-macos-x86_64.app.tar.gz",
+            "rustshot.exe",
+        ] {
+            assert!(readme.contains(pattern), "README.md is missing `{pattern}`");
+        }
+
+        // Every Linux build dependency installed in CI appears in README.md.
+        let mut in_apt_block = false;
+        for line in ci_yml.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("sudo apt-get install") {
+                in_apt_block = true;
+                continue;
+            }
+            if in_apt_block {
+                let pkg = trimmed.trim_end_matches('\\').trim();
+                if pkg.is_empty() || pkg.starts_with('-') || pkg.contains(':') {
+                    in_apt_block = false;
+                    continue;
+                }
+                if pkg == "dpkg-dev" {
+                    assert!(
+                        readme.contains("dpkg-dev") || readme.contains("dpkg-deb"),
+                        "README.md is missing packaging dependency `{pkg}`"
+                    );
+                } else {
+                    assert!(
+                        readme.contains(pkg),
+                        "README.md is missing CI apt dependency `{pkg}`"
+                    );
+                }
+                if !trimmed.ends_with('\\') {
+                    in_apt_block = false;
+                }
+            }
+        }
+
+        // Key documented constants and environment variables match the code.
+        let pad = format!("{} px of padding", crate::decor::DEFAULT_PAD);
+        assert!(readme.contains(&pad), "README.md is missing `{pad}`");
+        assert!(
+            readme.contains("RUSTSHOT_FORCE_PORTAL"),
+            "README.md is missing RUSTSHOT_FORCE_PORTAL"
+        );
+
+        // Every internal markdown anchor resolves to a heading slug.
+        let mut slug_counts = std::collections::HashMap::<String, usize>::new();
+        let mut anchors = std::collections::HashSet::<String>::new();
+        let mut in_fence = false;
+        for line in readme.lines() {
+            if line.trim_start().starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence || !line.starts_with('#') {
+                continue;
+            }
+            let title = line.trim_start_matches('#').trim();
+            let base = title
+                .to_lowercase()
+                .chars()
+                .filter_map(|c| {
+                    if c.is_alphanumeric() || c == '-' || c == '_' {
+                        Some(c)
+                    } else if c.is_whitespace() {
+                        Some('-')
+                    } else {
+                        None
+                    }
+                })
+                .collect::<String>();
+            let count = slug_counts.entry(base.clone()).or_insert(0);
+            let slug = if *count == 0 {
+                base
+            } else {
+                format!("{base}-{count}")
+            };
+            *count += 1;
+            anchors.insert(slug);
+        }
+
+        let mut rest = readme.as_str();
+        while let Some(start) = rest.find("](#") {
+            let after = &rest[start + 3..];
+            let Some(end) = after.find(')') else {
+                break;
+            };
+            let target = &after[..end];
+            assert!(
+                anchors.contains(target),
+                "README.md has broken internal anchor `#{target}`"
+            );
+            rest = &after[end + 1..];
+        }
+    }
+
     fn unique_lock_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "rustshot-lock-{label}-{}-{}",

@@ -33,7 +33,7 @@ Download the latest `.deb` from the [Releases](../../releases) page, then instal
 sudo apt install ./rustshot_0.1.0_amd64.deb
 ```
 
-The package installs the binary to `/usr/bin/rustshot`, adds an application-menu entry, and registers a 256 × 256 icon. On KDE Plasma, PrintScreen launches RustShot automatically once the desktop file is in place.
+The package installs the binary to `/usr/bin/rustshot`, adds an application-menu entry, registers a 256 × 256 icon, and places license and README files in `/usr/share/doc/rustshot/`. On KDE Plasma, PrintScreen launches RustShot automatically once the desktop file is in place.
 
 #### Option B — Build and install from source
 
@@ -43,7 +43,7 @@ cd rustshot
 ./install.sh
 ```
 
-`install.sh` builds a release binary and installs it to `~/.local/bin/rustshot` together with a desktop entry. Make sure `~/.local/bin` is on your `PATH` (it usually is on modern distros).
+`install.sh` builds a release binary (if `target/release/rustshot` does not already exist) and installs it to `~/.local/bin/rustshot` together with a desktop entry and a 256 × 256 icon (set `PREFIX` to change the base directory). Make sure `~/.local/bin` is on your `PATH` (it usually is on modern distros).
 
 After installation, open RustShot from the application menu or run `rustshot` in a terminal.
 
@@ -90,9 +90,17 @@ Because this is a bare binary (not a `.app` bundle), macOS will not prompt for S
 
 #### Option B — .app bundle
 
-Download the `.app.tar.gz` from the [Releases](../../releases) page, unpack it, and drag `RustShot.app` to your `/Applications` folder:
+Download the `.app.tar.gz` for your chip from the [Releases](../../releases) page:
+
+| File | Chip |
+|---|---|
+| `RustShot-*-macos-arm64.app.tar.gz` | Apple Silicon (M1 / M2 / M3 / M4) |
+| `RustShot-*-macos-x86_64.app.tar.gz` | Intel Mac |
+
+Unpack it and drag `RustShot.app` to your `/Applications` folder:
 
 ```sh
+# Replace the filename with the one you downloaded.
 tar xzf RustShot-0.1.0-macos-arm64.app.tar.gz
 # Drag the extracted RustShot.app to /Applications in Finder,
 # or move it from the terminal:
@@ -100,7 +108,7 @@ mv RustShot.app /Applications/
 open /Applications/RustShot.app
 ```
 
-macOS Gatekeeper will show a security dialog on the first open because the app is not notarised. Click **Open Anyway** in System Settings → Privacy & Security (or right-click the app in Finder and choose **Open**).
+macOS Gatekeeper will show a security dialog on the first open because the app is not notarised. Open **System Settings → Privacy & Security** and click **Open Anyway** (on older macOS releases, you can also right-click the app in Finder and choose **Open**).
 
 The `.app` bundle includes an `Info.plist` with the required `NSScreenCaptureUsageDescription` key. macOS will show a Screen Recording permission prompt on the first capture attempt.
 
@@ -128,7 +136,7 @@ cd rustshot
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`install.ps1` builds a release binary, copies it to `%LOCALAPPDATA%\Programs\RustShot`, adds a Start Menu shortcut, and adds that folder to the user `PATH`. Open a new terminal after installation to use `rustshot` from the command line.
+`install.ps1` builds a release binary (if `target\release\rustshot.exe` does not already exist), copies it to `%LOCALAPPDATA%\Programs\RustShot` (or `$env:RUSTSHOT_PREFIX`), adds a Start Menu shortcut, and adds that folder to the user `PATH`. Open a new terminal after installation to use `rustshot` from the command line.
 
 **Windows Defender / SmartScreen** may show a warning on the first run because the binary is not signed. Click **More info → Run anyway**.
 
@@ -288,16 +296,16 @@ The `.exe` can be cross-compiled on Linux if you have the `x86_64-pc-windows-gnu
 2. Choose a capture mode:
    - **Full Screen** (`1`) — captures the entire desktop.
    - **Select Region** (`2`) — drag the reticle to choose an area, or use the arrow keys; press **Space** to place each corner, **Enter** to confirm, **Esc** or right-click to cancel.
-   - **Select Window** (`3`) — click a window thumbnail (or select with the arrow keys and press **Enter**). The capture includes covered windows without raising them. **Esc** cancels.
+   - **Select Window** (`3`) — click a window thumbnail (or select with the arrow keys and press **Enter**). On KWin, macOS, and Windows, this captures covered windows without raising them; the Linux X11 fallback captures the window drawable directly. **Esc** cancels.
    - `R` cycles the output resolution. Esc cancels the whole picker.
-3. The preview opens before anything is saved. Crop handles are at the top. The right panel contains all editing tools:
-   - **Highlight** — place **Circle** or **Box** marks. Circle offers **Freehand** (stroke) and **Ellipse** (drag a shape; Shift locks a perfect circle). Box starts in Freehand (any rectangle); Shift or **Square** locks equal sides. After drawing, click a mark to change its colour, drag it to move it, or drag a handle to resize it. **Ctrl+Z** undoes the last mark.
-   - **Text** — click **Place** then click anywhere on the image, or click **Add**. Each caption has independent text, size, colour, opacity, weight, typeface (Sans, Mono, Classic), plate colour, and plate opacity. Drag a caption to move it; drag a corner or side handle to resize it. **Delete** removes the selected caption.
-   - **Style**, **Shadow**, **Browser**, and **File manager** — open a row to change background, padding, border, shadow, or add a browser or file-manager chrome. Choosing a solid or gradient background adds 60 px of padding; the padding slider adjusts it afterwards.
+3. The preview opens before anything is saved. The crop aspect-ratio toolbar (with **Reset**) sits at the top, and crop handles are dragged directly on the image. The right panel contains output size and editing tools (on macOS, use `Cmd` in place of `Ctrl`):
+   - **Highlight** — place **Circle** or **Box** marks. Circle offers **Freehand** (stroke) and **Ellipse** (drag a shape; Shift locks a perfect circle). Box starts in Freehand (any rectangle); Shift or **Square** locks equal sides. After drawing, click a mark to change its colour or thickness, drag it to move it, or drag a handle to resize it. **Ctrl+Z** undoes the last mark.
+   - **Text** — click **Place** then click anywhere on the image, or click **Add**. Each caption has independent text, size, colour, opacity, weight, typeface (Sans, Mono, Classic), plate colour, and plate opacity. Drag a caption to move it; drag a corner or side handle to resize it. **Delete** or **Backspace** removes the selected caption.
+   - **Style**, **Shadow**, **Browser**, and **File manager** — open a row to change background, padding, border, shadow, or add a browser or file-manager chrome. Choosing a solid or gradient background adds 60 px of padding when padding is still 0 px; the padding slider adjusts it afterwards.
    - Click any slider's numeric label to type an exact value.
-4. **Save PNG** or **Ctrl+S** writes the file. **Save As** or **Ctrl+Shift+S** picks a path. **Copy** or **Ctrl+C** copies the image to the clipboard. **Ctrl+N** starts a new capture. Closing the preview or pressing **Esc** asks for confirmation if the image has not been saved or copied.
+4. **Save PNG** or **Ctrl+S** writes the file. **Save As…** or **Ctrl+Shift+S** picks a path. **Copy** or **Ctrl+C** copies the image to the clipboard. **Ctrl+N** starts a new capture. Closing the preview or pressing **Esc** asks for confirmation if the image has not been saved or copied.
 
-The default save location is `Pictures/Screenshots` in your home folder. Each save uses a timestamped filename (`rustshot-YYYY-MM-DD_HH-MM-SS.png`). Saving again in the same preview writes a new file and leaves the earlier one in place.
+The default save location is the OS Pictures folder followed by `Screenshots` (`~/Pictures/Screenshots`). Each save uses a timestamped filename (`rustshot-YYYY-MM-DD_HH-MM-SS.png`). Saving again in the same preview writes a new file and leaves the earlier one in place.
 
 ---
 
@@ -313,7 +321,7 @@ RustShot tries three paths in order:
 2. **XDG desktop portal** — used on GNOME, Sway, and other desktops. Requires `xdg-desktop-portal` and a matching backend (`xdg-desktop-portal-gnome`, `xdg-desktop-portal-wlr`, etc.) to be running.
 3. **X11 fallback** — used when neither of the above is available. Requires a running X11 session.
 
-Set `RUSTSHOT_FORCE_PORTAL=1` to skip KWin and use only the XDG portal for full-screen captures.
+Set `RUSTSHOT_FORCE_PORTAL=1` to skip KWin on full-screen captures (RustShot tries the XDG portal, then falls back to X11 if the portal fails). With this variable set, capturing a KWin window handle fails immediately instead of calling KWin ScreenShot2.
 
 ### macOS
 
