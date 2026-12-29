@@ -20,20 +20,18 @@
 
 use image::{Rgba, RgbaImage};
 
-use core_foundation::array::{CFArray, CFArrayRef};
+use core_foundation::array::CFArray;
 use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
-use core_graphics::display::{
-    CGDirectDisplayID, CGDisplay, CGDisplayBounds, CGDisplayCreateImage, CGRect,
-};
+use core_graphics::display::{CGDirectDisplayID, CGDisplayBounds, CGDisplayCreateImage, CGRect};
 use core_graphics::image::CGImage;
 use core_graphics::window::{
-    kCGNullWindowID, kCGWindowImageBestResolution, kCGWindowImageDefault,
-    kCGWindowListExcludeDesktopElements, kCGWindowListOptionIncludingWindow,
+    kCGNullWindowID, kCGWindowImageBestResolution, kCGWindowListExcludeDesktopElements,
     kCGWindowListOptionOnScreenOnly, CGWindowListCopyWindowInfo, CGWindowListCreateImageFromArray,
 };
+use foreign_types_shared::ForeignType;
 
 use crate::windows::WindowChoice;
 
@@ -88,8 +86,7 @@ pub(crate) fn capture_workspace() -> Result<RgbaImage, String> {
         // A display's CG origin.y is its bottom edge.  Its top edge in image
         // coords is: canvas_h - (origin.y + height - global_min_y).
         let img_x = (bounds.origin.x - global_min_x).round() as i64;
-        let img_y =
-            (global_max_y - (bounds.origin.y + bounds.size.height)).round() as i64;
+        let img_y = (global_max_y - (bounds.origin.y + bounds.size.height)).round() as i64;
         blit(&mut canvas, &rgba, img_x, img_y);
     }
     Ok(canvas)
@@ -100,9 +97,7 @@ pub(crate) fn capture_window(handle: &str) -> Result<RgbaImage, String> {
 
     // Build a CFArray containing the single window ID.
     let wid_cf = CFNumber::from(wid as i64);
-    let wid_ref: CFTypeRef = wid_cf.as_CFTypeRef();
-    let array =
-        unsafe { CFArray::from_CFTypes(&[wid_ref as *const _ as *const _]) as CFArray<CFNumber> };
+    let array = CFArray::from_CFTypes(&[wid_cf]);
 
     let cg_image = unsafe {
         CGWindowListCreateImageFromArray(
@@ -110,7 +105,7 @@ pub(crate) fn capture_window(handle: &str) -> Result<RgbaImage, String> {
                 &core_graphics::geometry::CGPoint::new(0.0, 0.0),
                 &core_graphics::geometry::CGSize::new(0.0, 0.0),
             ),
-            array.as_concrete_TypeRef() as CFArrayRef,
+            array.as_concrete_TypeRef(),
             kCGWindowImageBestResolution,
         )
     };
@@ -183,8 +178,9 @@ pub(crate) fn list_windows() -> Result<Vec<WindowChoice>, String> {
 
 fn active_displays() -> Result<Vec<CGDirectDisplayID>, String> {
     let mut count: u32 = 0;
-    let result =
-        unsafe { core_graphics::display::CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) };
+    let result = unsafe {
+        core_graphics::display::CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count)
+    };
     if result != 0 || count == 0 {
         return Err("Could not query active displays.".to_owned());
     }
@@ -218,14 +214,11 @@ fn cgimage_to_rgba(cg: &CGImage) -> Result<RgbaImage, String> {
         return Err("The captured image has zero dimensions.".to_owned());
     }
 
-    let data = cg
-        .data_provider()
-        .ok_or_else(|| "Could not read capture pixel data.".to_owned())?
-        .copy_data();
+    let data = cg.data();
 
     let bpc = cg.bits_per_component(); // 8 for standard RGBA/BGRA
-    let bpp = cg.bits_per_pixel();     // 32 for 8bpc×4-channel
-    let bpr = cg.bytes_per_row();      // stride (may include padding)
+    let bpp = cg.bits_per_pixel(); // 32 for 8bpc×4-channel
+    let bpr = cg.bytes_per_row(); // stride (may include padding)
     let raw = data.bytes();
 
     if bpc != 8 || bpp != 32 {
@@ -297,10 +290,7 @@ fn blit(canvas: &mut RgbaImage, src: &RgbaImage, x: i64, y: i64) {
 
 use core_foundation::dictionary::CFDictionaryRef;
 
-fn cf_dict_value(
-    dict: CFDictionaryRef,
-    key: &str,
-) -> Option<CFTypeRef> {
+fn cf_dict_value(dict: CFDictionaryRef, key: &str) -> Option<CFTypeRef> {
     let key_cf = CFString::new(key);
     let mut value: CFTypeRef = std::ptr::null();
     let found = unsafe {
@@ -347,12 +337,12 @@ fn cf_dict_bounds(dict: CFDictionaryRef, key: &str) -> (u32, u32) {
     };
     let w = bounds_dict
         .find(CFString::new("Width").as_concrete_TypeRef())
-        .and_then(|v| unsafe { CFNumber::wrap_under_get_rule(*v as _).to_i32() })
+        .and_then(|v| v.to_i32())
         .unwrap_or(0)
         .max(0) as u32;
     let h = bounds_dict
         .find(CFString::new("Height").as_concrete_TypeRef())
-        .and_then(|v| unsafe { CFNumber::wrap_under_get_rule(*v as _).to_i32() })
+        .and_then(|v| v.to_i32())
         .unwrap_or(0)
         .max(0) as u32;
     (w, h)

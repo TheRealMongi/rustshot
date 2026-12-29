@@ -2350,6 +2350,7 @@ dependencies = [
  "eframe",
  "egui",
  "fontdue",
+ "foreign-types-shared",
  "image",
  "percent-encoding",
  "rfd",

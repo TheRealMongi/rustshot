@@ -26,6 +26,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["glow", "de
 arboard = "3.7"
 core-graphics = { version = "0.25", features = ["highsierra"] }
 core-foundation = "0.10.1"
+foreign-types-shared = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard"] }

@@ -29,15 +29,15 @@ use zbus::blocking::{Connection, Proxy};
 #[cfg(target_os = "linux")]
 use zbus::zvariant::{Fd, OwnedObjectPath, OwnedValue, Value};
 
+#[cfg(target_os = "macos")]
+#[path = "capture_mac.rs"]
+mod capture_mac;
 #[cfg(windows)]
 #[path = "capture_win.rs"]
 mod capture_win;
 #[cfg(target_os = "linux")]
 #[path = "capture_x11.rs"]
 mod capture_x11;
-#[cfg(target_os = "macos")]
-#[path = "capture_mac.rs"]
-mod capture_mac;
 
 #[cfg(target_os = "linux")]
 const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
