@@ -25,7 +25,29 @@ Copy-Item -Force $exeSrc $exeDst
 $png = Join-Path $prefix "rustshot.png"
 & $exeDst --export-icon $png
 if (Test-Path $png) {
-    Copy-Item -Force $png $iconDst
+    # Wrap the 256x256 PNG inside a valid single-image ICO container.
+    $pngBytes = [System.IO.File]::ReadAllBytes($png)
+    $ms = New-Object System.IO.MemoryStream
+    $bw = New-Object System.IO.BinaryWriter($ms)
+    try {
+        $bw.Write([uint16]0)                # Reserved
+        $bw.Write([uint16]1)                # Type: ICO
+        $bw.Write([uint16]1)                # Image count
+        $bw.Write([byte]0)                  # Width (0 = 256 px)
+        $bw.Write([byte]0)                  # Height (0 = 256 px)
+        $bw.Write([byte]0)                  # Palette colors
+        $bw.Write([byte]0)                  # Reserved
+        $bw.Write([uint16]1)                # Color planes
+        $bw.Write([uint16]32)               # Bits per pixel
+        $bw.Write([uint32]$pngBytes.Length) # Image size in bytes
+        $bw.Write([uint32]22)               # Offset to PNG data
+        $bw.Write($pngBytes)
+        $bw.Flush()
+        [System.IO.File]::WriteAllBytes($iconDst, $ms.ToArray())
+    } finally {
+        $bw.Dispose()
+        $ms.Dispose()
+    }
 }
 
 $shell = New-Object -ComObject WScript.Shell
